@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": null,
+  "date": null,
+  "status": "sin_datos",
+  "source": "nba_api",
+  "games": [],
+  "players": [],
+  "warnings": [
+    "Los datos diarios se generan mediante GitHub Actions."
+  ]
+}

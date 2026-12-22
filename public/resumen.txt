@@ -1,0 +1,7 @@
+BET NBA Analytics - Resumen para Claude
+Fecha: sin fecha
+Estado: sin_datos
+Partidos: 0
+Jugadores: 0
+
+Los datos diarios se generan mediante GitHub Actions.
