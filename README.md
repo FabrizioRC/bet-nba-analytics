@@ -1,4 +1,59 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+BET NBA Analytics es una aplicación Next.js con App Router.
+
+## Fuente pública para Claude
+
+El proyecto existe para alimentar a Claude con toda la información posible de la jornada. Hay dos
+formas de leerla, con el **mismo esquema (schema_version 2.0)**:
+
+- **En vivo** (recomendado): `GET /api/datos` (JSON) y `GET /api/resumen` (texto). Se generan en
+  el momento desde Supabase y la página `/datos` los muestra.
+- **Archivo público** (respaldo y para herramientas que solo leen GitHub):
+  - https://raw.githubusercontent.com/FabrizioRC/bet-nba-analytics/main/public/datos.json
+  - https://raw.githubusercontent.com/FabrizioRC/bet-nba-analytics/main/public/resumen.txt
+  - https://raw.githubusercontent.com/FabrizioRC/bet-nba-analytics/main/public/jugadores_perfil.json
+    (perfil de nba_api: posición, altura, peso, dorsal, college, país, draft)
+
+Contenido de `datos.json`:
+
+- `games`: partidos de la jornada con hora UTC, estado, marcador y `context` (spread con equipo favorito,
+  total, moneyline, back-to-back y fuente de cuotas ESPN).
+- `injuries`: último reporte público de lesiones/disponibilidad por jugador (ESPN), en español.
+- `players`: jugadores activos; los que juegan la jornada van primero. Cada uno con disponibilidad,
+  temporada (promedios), últimos 5/10/15 y `last_15_games`: partido a partido con fecha, rival,
+  localía, resultado, titularidad, minutos, PTS, REB, AST, STL, BLK, TOV y combinados PRA/PR/PA/RA.
+  Los partidos sin jugar (DNP) salen marcados con `did_not_play: true`.
+- `teams`: los 30 equipos con clasificación y últimos 15 resultados.
+- `warnings`: avisos explícitos cuando algo no está disponible.
+
+### Flujo diario (GitHub Actions)
+
+El workflow `Actualizar datos NBA` (.github/workflows/actualizar-datos-nba.yml) corre dos veces al día
+(10:00 UTC y 22:30 UTC) y se puede lanzar a mano:
+
+1. ingesta en Supabase: partidos (`scheduleleaguev2`), jugadores, estadísticas por partido
+   (`BoxScoreTraditionalV3`, con titularidad real), estadísticas de temporada y lesiones (ESPN);
+2. genera `public/datos.json`, `public/resumen.txt` y `public/jugadores_perfil.json` con datos reales;
+3. valida la salida y hace commit/push para que la fuente cruda de GitHub queda al día.
+
+Secretos necesarios en GitHub (Settings → Secrets and variables → Actions):
+
+- `NEXT_PUBLIC_SUPABASE_URL`: URL del proyecto Supabase.
+- `SUPABASE_SERVICE_ROLE_KEY`: clave de servicio (solo backend).
+
+El workflow no necesita secretos para ESPN ni para `nba_api` (ambas APIs son públicas).
+
+### Generación manual
+
+```powershell
+.\\.venv\\Scripts\\python.exe scripts\\generar_datos_nba.py --dry-run
+.\\.venv\\Scripts\\python.exe scripts\\generar_datos_nba.py
+.\\.venv\\Scripts\\python.exe scripts\\backfill_starters.py --season 2026-27   # rellena titularidad histórica
+.\\.venv\\Scripts\\python.exe -m unittest discover -s tests
+```
+
+La jornada se calcula en hora del Este (un partido nocturno del 25 cae en UTC el 26). Si hoy ya no
+quedan partidos por jugar, el generador toma automáticamente la próxima jornada y lo indica en
+`warnings`.
 
 ## Getting Started
 
@@ -16,21 +71,33 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Para probar el generador localmente:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+python -m pip install -r requirements.txt
+python scripts/generar_datos_nba.py
+```
 
-## Learn More
+## Ingesta real de jugadores
 
-To learn more about Next.js, take a look at the following resources:
+La ingesta de jugadores NBA utiliza `nba_api` y Supabase mediante una clave
+`service_role` exclusiva del backend. Consulta
+[docs/INGESTION_PLAYERS.md](docs/INGESTION_PLAYERS.md) para instalar,
+verificar y ejecutar el proceso.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Ingesta real de partidos
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+La ingesta de partidos utiliza el endpoint oficial `scheduleleaguev2` de
+NBA Stats. Consulta [docs/INGESTION_GAMES.md](docs/INGESTION_GAMES.md).
 
-## Deploy on Vercel
+## Ingesta de estadísticas individuales
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+La ingesta de estadísticas por jugador y partido utiliza
+`BoxScoreTraditionalV3`. Consulta
+[docs/INGESTION_PLAYER_GAME_STATS.md](docs/INGESTION_PLAYER_GAME_STATS.md).
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Ingesta de estadísticas de temporada
+
+La ingesta de estadísticas acumuladas y promedios por jugador utiliza
+`LeagueDashPlayerStats`. Consulta
+[docs/INGESTION_PLAYER_SEASON_STATS.md](docs/INGESTION_PLAYER_SEASON_STATS.md).

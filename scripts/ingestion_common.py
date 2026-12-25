@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import logging
+import math
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+from dotenv import load_dotenv
+from supabase import Client, create_client
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+ENV_PATH = ROOT_DIR / ".env.local"
+PAGE_SIZE = 1000
+MAX_ATTEMPTS = 3
+
+LOGGER = logging.getLogger("bet-nba-ingestion")
+T = TypeVar("T")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def current_season() -> str:
+    now = datetime.now(timezone.utc)
+    if now.month >= 10:
+        return f"{now.year}-{str(now.year + 1)[-2:]}"
+    return f"{now.year - 1}-{str(now.year)[-2:]}"
+
+
+def parse_optional_int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Número entero inválido") from error
+    if not math.isfinite(number) or not number.is_integer():
+        raise ValueError("Número entero inválido")
+    result = int(number)
+    if result < 0:
+        raise ValueError("Número negativo")
+    return result
+
+
+def parse_optional_decimal(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Número decimal inválido") from error
+    if not math.isfinite(result) or result < 0:
+        raise ValueError("Número decimal inválido")
+    return round(result, 2)
+
+
+def parse_optional_signed_int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Número entero inválido") from error
+    if not math.isfinite(number) or not number.is_integer():
+        raise ValueError("Número entero inválido")
+    return int(number)
+
+
+def parse_optional_signed_decimal(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Número decimal inválido") from error
+    if not math.isfinite(result):
+        raise ValueError("Número decimal inválido")
+    return round(result, 2)
+
+
+def parse_optional_pct(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Porcentaje inválido") from error
+    if not math.isfinite(result) or result < 0 or result > 1:
+        raise ValueError("Porcentaje fuera de rango")
+    return round(result, 4)
+
+
+def json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if hasattr(value, "item"):
+        try:
+            return json_safe(value.item())
+        except (TypeError, ValueError):
+            pass
+    return str(value)
+
+
+def retry(action: Callable[[], T], label: str) -> T:
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return action()
+        except Exception as error:
+            if attempt == MAX_ATTEMPTS:
+                LOGGER.error("%s falló tras %s intentos: %s", label, attempt, error)
+                raise
+            delay = 2 ** (attempt - 1)
+            LOGGER.warning(
+                "%s falló (intento %s/%s): %s; reintentando en %ss",
+                label,
+                attempt,
+                MAX_ATTEMPTS,
+                error,
+                delay,
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"No se pudo completar {label}")
+
+
+def load_environment() -> None:
+    load_dotenv(dotenv_path=ENV_PATH, override=False)
+
+
+def require_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Falta la variable de entorno {name}")
+    return value
+
+
+def supabase_url() -> str:
+    return os.getenv("SUPABASE_URL", "").strip() or require_env(
+        "NEXT_PUBLIC_SUPABASE_URL"
+    )
+
+
+def create_supabase_client(require_service_role: bool) -> Client:
+    url = supabase_url()
+    service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+
+    if require_service_role and not service_role_key:
+        raise RuntimeError(
+            "La ingesta requiere SUPABASE_SERVICE_ROLE_KEY. "
+            "No uses una variable NEXT_PUBLIC para la clave privada."
+        )
+
+    key = service_role_key or require_env(
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+    )
+    return create_client(url, key)
+
+
+def fetch_teams(client: Client) -> dict[int, str]:
+    teams_by_external_id: dict[int, str] = {}
+    start = 0
+
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request() -> Any:
+            return (
+                client.table("teams")
+                .select("id,external_id")
+                .order("external_id")
+                .range(start, end)
+                .execute()
+            )
+
+        response = retry(request, f"consulta teams {start}-{end}")
+        rows = response.data or []
+        if not rows:
+            break
+
+        for row in rows:
+            external_id = int(row["external_id"])
+            internal_id = str(row["id"])
+            if external_id in teams_by_external_id:
+                raise RuntimeError(
+                    f"teams.external_id duplicado: {external_id}"
+                )
+            teams_by_external_id[external_id] = internal_id
+
+        if len(rows) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+
+    if not teams_by_external_id:
+        raise RuntimeError("No se encontraron equipos en Supabase")
+    return teams_by_external_id
+
+
+def fetch_players(client: Client) -> dict[int, str]:
+    players_by_external_id: dict[int, str] = {}
+    start = 0
+
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request() -> Any:
+            return (
+                client.table("players")
+                .select("id,external_id")
+                .order("external_id")
+                .range(start, end)
+                .execute()
+            )
+
+        response = retry(request, f"consulta players {start}-{end}")
+        rows = response.data or []
+        if not rows:
+            break
+
+        for row in rows:
+            external_id = int(row["external_id"])
+            internal_id = str(row["id"])
+            if external_id in players_by_external_id:
+                raise RuntimeError(
+                    f"players.external_id duplicado: {external_id}"
+                )
+            players_by_external_id[external_id] = internal_id
+
+        if len(rows) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+
+    if not players_by_external_id:
+        raise RuntimeError("No se encontraron jugadores en Supabase")
+    return players_by_external_id
+
+
+def fetch_finished_games(
+    client: Client,
+    season: str | None,
+    game_id: str | None = None,
+    limit: int = 0,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    start = offset
+
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request() -> Any:
+            query = (
+                client.table("games")
+                .select("id,external_id,season,status")
+                .eq("status", "finished")
+            )
+            if season is not None and game_id is None:
+                query = query.eq("season", season)
+            if game_id is not None:
+                query = query.eq("external_id", game_id)
+            return query.order("external_id").range(start, end).execute()
+
+        response = retry(request, f"consulta games {start}-{end}")
+        page = response.data or []
+        if not page:
+            break
+
+        rows.extend(page)
+        if limit > 0 and len(rows) >= limit:
+            return rows[:limit]
+        if len(page) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+
+    return rows
+
+
+def insert_ingestion_log(
+    client: Client,
+    run_id: str,
+    started_at: str,
+    source: str,
+    dataset: str,
+    job: str,
+) -> None:
+    payload = {
+        "run_id": run_id,
+        "source": source,
+        "dataset": dataset,
+        "job": job,
+        "status": "running",
+        "started_at": started_at,
+        "records_processed": 0,
+        "records_upserted": 0,
+        "records_failed": 0,
+        "metadata": {"phase": "started"},
+    }
+
+    def request() -> Any:
+        return client.table("ingestion_logs").insert(payload).execute()
+
+    retry(request, "crear ingestion_logs")
+
+
+def update_ingestion_log(
+    client: Client,
+    run_id: str,
+    status: str,
+    completed_at: str,
+    processed: int,
+    upserted: int,
+    failed: int,
+    error_message: str | None,
+    metadata: dict[str, Any],
+) -> None:
+    payload = {
+        "status": status,
+        "completed_at": completed_at,
+        "records_processed": processed,
+        "records_upserted": upserted,
+        "records_failed": failed,
+        "error_message": error_message,
+        "metadata": metadata,
+    }
+
+    def request() -> Any:
+        return (
+            client.table("ingestion_logs")
+            .update(payload)
+            .eq("run_id", run_id)
+            .execute()
+        )
+
+    retry(request, "actualizar ingestion_logs")

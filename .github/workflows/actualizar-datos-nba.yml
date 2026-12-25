@@ -1,0 +1,126 @@
+
+name: Actualizar datos NBA
+
+# Flujo diario completo para la fuente pública de Claude:
+# 1) sincroniza calendario, jugadores, estadísticas por partido, temporada y lesiones en Supabase
+# 2) regenera public/datos.json y public/resumen.txt con datos reales
+# 3) publica los cambios en el repositorio (fuente cruda para Claude)
+#
+# Horarios: 10:00 UTC (5:00 ET) y 22:30 UTC (18:30 ET), antes de las jornadas nocturnas.
+
+on:
+  schedule:
+    - cron: "0 10 * * *"
+    - cron: "30 22 * * *"
+  workflow_dispatch:
+    inputs:
+      skip_ingestion:
+        description: "Solo regenerar datos.json/resumen.txt (sin ingesta)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: actualizar-datos-nba
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Calcular temporada actual
+        id: temporada
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, timezone
+          now = datetime.now(timezone.utc)
+          season = f"{now.year}-{str(now.year + 1)[-2:]}" if now.month >= 10 else f"{now.year - 1}-{str(now.year)[-2:]}"
+          print(f"season={season}")
+          PY
+
+      - name: Ingesta de partidos (calendario y resultados)
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_games.py --season ${{ steps.temporada.outputs.season }}
+
+      - name: Ingesta de jugadores
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_players.py
+
+      - name: Ingesta de estadísticas por partido
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_player_game_stats.py --season ${{ steps.temporada.outputs.season }} --request-delay 0.25
+
+      - name: Ingesta de estadísticas de temporada
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_player_season_stats.py --season ${{ steps.temporada.outputs.season }}
+
+      - name: Ingesta de lesiones y disponibilidad
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_injury_snapshots.py
+
+      - name: Generar datos públicos para Claude
+        run: python scripts/generar_datos_nba.py
+
+      - name: Verificar fuente generada
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("public/datos.json").read_text(encoding="utf-8"))
+          assert data["status"] in {"ok", "sin_partidos", "sin_jugadores"}, data["status"]
+          assert data["generated_at_utc"], "generated_at_utc vacío"
+          assert data["games"], "sin partidos en la jornada"
+          assert data["players"], "sin jugadores"
+          assert data["injuries"] is not None, "sin sección de lesiones"
+          assert data["teams"], "sin equipos"
+          with_log = [p for p in data["players"] if p.get("last_15_games")]
+          assert with_log, "ningún jugador tiene log de últimos 15 partidos"
+          with_odds = [g for g in data["games"] if (g.get("context") or {}).get("spread") is not None]
+          print(
+              f"OK fecha={data['date']} partidos={len(data['games'])} "
+              f"con_cuotas={len(with_odds)} jugadores={len(data['players'])} "
+              f"con_log={len(with_log)} lesiones={len(data['injuries'])}"
+          )
+          if not with_odds:
+              print("AVISO: ESPN no publicó cuotas para esta jornada; la fuente sigue siendo válida.")
+          summary = Path("public/resumen.txt")
+          assert summary.exists() and summary.stat().st_size > 0, "resumen.txt vacío"
+          print("resumen.txt OK", summary.stat().st_size, "bytes")
+          PY
+
+      - name: Guardar cambios
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/datos.json public/resumen.txt public/jugadores_perfil.json
+          if git diff --cached --quiet; then
+            echo "No hay cambios en la fuente pública"
+          else
+            git commit -m "chore: actualizar fuente pública NBA para Claude"
+            git push
+          fi
