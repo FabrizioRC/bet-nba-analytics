@@ -1,0 +1,14 @@
+▲ Next.js 16.5.3 (Turbopack)
+- Local:         http://localhost:3000
+- Network:       http://192.168.18.26:3000
+- Environments: .env.local
+✓ Ready in 631ms
+✓ Running next.config.ts took 52ms
+- Cache Components enabled
+- Partial Prefetching enabled
+
+ GET /datos 200 in 19.6s (next.js: 243ms, application-code: 19.3s)
+ GET /datos 200 in 11.8s (next.js: 7ms, application-code: 11.8s)
+ GET /jugadores 200 in 9.7s (next.js: 16ms, application-code: 9.7s)
+ GET /estadisticas 200 in 1117ms (next.js: 15ms, application-code: 1102ms)
+ GET /conexion 200 in 37ms (next.js: 11ms, application-code: 26ms)

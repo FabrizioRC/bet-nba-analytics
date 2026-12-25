@@ -126,14 +126,6 @@ def normalize_z(value: Any) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def load_environment() -> None:
-    try:
-        from dotenv import load_dotenv  # type: ignore
-    except Exception:  # noqa: BLE001
-        return
-    load_dotenv(dotenv_path=ROOT_DIR / ".env.local", override=False)
-
-
 class SupabaseREST:
     """Lector paginado de PostgREST con credenciales de servicio."""
 
@@ -143,11 +135,11 @@ class SupabaseREST:
 
     @classmethod
     def from_env(cls) -> "SupabaseREST":
-        load_environment()
-        url = os.getenv("SUPABASE_URL", "").strip() or os.getenv("NEXT_PUBLIC_SUPABASE_URL", "").strip()
+        from ingestion_common import load_environment as load_shared_environment, supabase_url
+
+        load_shared_environment()
+        url = supabase_url()
         key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        if not url:
-            raise GenerationError("Falta NEXT_PUBLIC_SUPABASE_URL o SUPABASE_URL")
         if not key:
             raise GenerationError("La generación necesita SUPABASE_SERVICE_ROLE_KEY")
         return cls(url, key)

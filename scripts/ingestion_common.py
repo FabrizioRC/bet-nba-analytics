@@ -3,10 +3,12 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from supabase import Client, create_client
@@ -136,6 +138,12 @@ def retry(action: Callable[[], T], label: str) -> T:
 
 
 def load_environment() -> None:
+    """Carga .env.local en desarrollo.
+
+    En GitHub Actions no existe el archivo: las variables llegan por `env:` del
+    workflow y cualquier clave presente en el entorno tiene prioridad sobre el
+    archivo (override=False).
+    """
     load_dotenv(dotenv_path=ENV_PATH, override=False)
 
 
@@ -147,9 +155,48 @@ def require_env(name: str) -> str:
 
 
 def supabase_url() -> str:
-    return os.getenv("SUPABASE_URL", "").strip() or require_env(
-        "NEXT_PUBLIC_SUPABASE_URL"
+    """URL del proyecto Supabase, validada antes de entregarla al SDK.
+
+    El SDK de `supabase` lanza `SupabaseException("Invalid URL")` si la URL no
+    empieza por `http://` o `https://`. Ese mensaje no dice qué variable está
+    mal ni por qué, así que se valida aquí y se explica el problema sin repetir
+    el valor (que puede contener información privada del proyecto).
+    """
+    candidates = (
+        ("SUPABASE_URL", os.getenv("SUPABASE_URL", "").strip()),
+        ("NEXT_PUBLIC_SUPABASE_URL", os.getenv("NEXT_PUBLIC_SUPABASE_URL", "").strip()),
     )
+    name, raw = next(((name, value) for name, value in candidates if value), (None, ""))
+    if name is None:
+        raise RuntimeError(
+            "Falta la variable de entorno SUPABASE_URL o NEXT_PUBLIC_SUPABASE_URL. "
+            "En GitHub Actions define el secreto NEXT_PUBLIC_SUPABASE_URL con la URL "
+            "del proyecto (https://<project-ref>.supabase.co)."
+        )
+
+    if not re.match(r"^https?://", raw):
+        raise RuntimeError(
+            f"{name} no es una URL válida: debe empezar por https:// "
+            "(por ejemplo https://<project-ref>.supabase.co). Revisa el secreto en "
+            "GitHub → Settings → Secrets and variables → Actions. "
+            f"Valor recibido: {len(raw)} caracteres "
+            f"({'esquema ausente' if '://' not in raw else 'esquema no soportado'})."
+        )
+
+    try:
+        parsed = urlparse(raw)
+    except ValueError as error:
+        raise RuntimeError(f"{name} no es una URL válida.") from error
+    if not parsed.hostname or "." not in parsed.hostname:
+        raise RuntimeError(
+            f"{name} no contiene un dominio válido "
+            "(esperado https://<project-ref>.supabase.co)."
+        )
+    if parsed.path.strip("/") not in ("", "rest", "auth"):
+        raise RuntimeError(
+            f"{name} no debe incluir una ruta: usa solo https://<project-ref>.supabase.co."
+        )
+    return raw.rstrip("/")
 
 
 def create_supabase_client(require_service_role: bool) -> Client:

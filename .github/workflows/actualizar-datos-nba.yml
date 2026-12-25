@@ -63,6 +63,28 @@ jobs:
           print(f"season={season}")
           PY
 
+      - name: Validar configuración de Supabase
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          from ingestion_common import load_environment, supabase_url
+
+          load_environment()
+          try:
+              url = supabase_url()
+          except RuntimeError as error:
+              print(f"ERROR de configuración: {error}")
+              print("Revisa GitHub → Settings → Secrets and variables → Actions → Repository secrets.")
+              sys.exit(1)
+
+          # Se muestra solo la forma del valor, nunca la URL ni la clave.
+          print(f"NEXT_PUBLIC_SUPABASE_URL OK: esquema={url.split('://', 1)[0]} dominio=*.supabase.co={url.endswith('.supabase.co')}")
+          import os
+          for name in ("SUPABASE_SERVICE_ROLE_KEY", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"):
+              print(f"{name}: {'presente' if os.getenv(name, '').strip() else 'ausente'}")
+          PY
+
       - name: Ingesta de partidos (calendario y resultados)
         if: ${{ inputs.skip_ingestion != 'true' }}
         run: python scripts/ingest_games.py --season ${{ steps.temporada.outputs.season }}
