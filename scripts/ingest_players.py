@@ -7,6 +7,7 @@ import logging
 import uuid
 from typing import Any
 
+import requests
 from ingestion_common import (
     LOGGER,
     create_supabase_client,
@@ -19,6 +20,7 @@ from ingestion_common import (
     utc_now,
 )
 from nba_api.stats.endpoints import CommonAllPlayers
+from nba_api.stats.library.http import NBAStatsHTTP
 from nba_api.stats.static import players as nba_players
 from supabase import Client
 
@@ -26,6 +28,8 @@ from supabase import Client
 SOURCE = "nba_api"
 JOB = "players"
 UPSERT_BATCH_SIZE = 100
+STATS_CONNECT_TIMEOUT = 15.0
+STATS_READ_TIMEOUT = 45.0
 
 
 def source_players() -> tuple[list[dict[str, Any]], set[int]]:
@@ -33,12 +37,20 @@ def source_players() -> tuple[list[dict[str, Any]], set[int]]:
     season = current_season()
 
     def fetch_current_players() -> Any:
-        endpoint = CommonAllPlayers(
-            is_only_current_season=1,
-            season=season,
-            timeout=60,
-        )
-        return endpoint.common_all_players.get_data_frame()
+        # Sesión propia y limpia para no reutilizar cookies/estado de otros
+        # procesos o de la sesión global de nba_api en el mismo runner.
+        session = requests.Session()
+        try:
+            http = NBAStatsHTTP()
+            http.set_session(session)
+            endpoint = CommonAllPlayers(
+                is_only_current_season=1,
+                season=season,
+                timeout=(STATS_CONNECT_TIMEOUT, STATS_READ_TIMEOUT),
+            )
+            return endpoint.common_all_players.get_data_frame()
+        finally:
+            session.close()
 
     current_frame = retry(fetch_current_players, "CommonAllPlayers")
     current_rows = current_frame.to_dict("records")

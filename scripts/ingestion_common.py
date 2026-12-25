@@ -18,6 +18,8 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 ENV_PATH = ROOT_DIR / ".env.local"
 PAGE_SIZE = 1000
 MAX_ATTEMPTS = 3
+MAX_RETRY_DELAY_SECONDS = 30.0
+RETRY_BACKOFF_BASE_SECONDS = 2.0
 
 LOGGER = logging.getLogger("bet-nba-ingestion")
 T = TypeVar("T")
@@ -116,20 +118,47 @@ def json_safe(value: Any) -> Any:
     return str(value)
 
 
-def retry(action: Callable[[], T], label: str) -> T:
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+def retry_delay_seconds(
+    attempt: int,
+    base_seconds: float = RETRY_BACKOFF_BASE_SECONDS,
+    max_delay_seconds: float = MAX_RETRY_DELAY_SECONDS,
+) -> float:
+    """Backoff exponencial acotado: base, base*2, base*4... hasta el máximo.
+
+    El reinicio de un runner de GitHub Actions o un pico de latencia de
+    stats.nba.com puede durar decenas de segundos, así que la espera crece
+    exponencialmente en lugar de reintentar a los 1-2 segundos.
+    """
+    return min(max_delay_seconds, base_seconds * (2 ** (attempt - 1)))
+
+
+def retry(
+    action: Callable[[], T],
+    label: str,
+    *, 
+    max_attempts: int = MAX_ATTEMPTS,
+    should_retry: Callable[[Exception], bool] | None = None,
+) -> T:
+    for attempt in range(1, max_attempts + 1):
         try:
             return action()
         except Exception as error:
-            if attempt == MAX_ATTEMPTS:
-                LOGGER.error("%s falló tras %s intentos: %s", label, attempt, error)
+            retriable = should_retry(error) if should_retry else True
+            if attempt == max_attempts or not retriable:
+                LOGGER.error(
+                    "%s falló tras %s intento(s): %s%s",
+                    label,
+                    attempt,
+                    error,
+                    "" if retriable else " (error no reintentable)",
+                )
                 raise
-            delay = 2 ** (attempt - 1)
+            delay = retry_delay_seconds(attempt)
             LOGGER.warning(
-                "%s falló (intento %s/%s): %s; reintentando en %ss",
+                "%s falló (intento %s/%s): %s; reintentando en %.1fs",
                 label,
                 attempt,
-                MAX_ATTEMPTS,
+                max_attempts,
                 error,
                 delay,
             )

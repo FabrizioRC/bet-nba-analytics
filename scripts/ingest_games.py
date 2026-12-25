@@ -5,11 +5,15 @@ from __future__ import annotations
 import argparse
 import logging
 import re
+import time
 import uuid
 from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import requests
 from ingestion_common import (
     LOGGER,
     create_supabase_client,
@@ -21,7 +25,7 @@ from ingestion_common import (
     update_ingestion_log,
     utc_now,
 )
-from nba_api.stats.library.http import NBAStatsHTTP
+from nba_api.stats.library.http import STATS_HEADERS, NBAStatsHTTP
 from supabase import Client
 
 
@@ -33,32 +37,79 @@ SEASON_PATTERN = re.compile(r"^\d{4}-\d{2}$")
 NBA_TEAM_ID_MIN = 1610612737
 NBA_TEAM_ID_MAX = 1610612766
 
+# stats.nba.com suele tardar 1-5 s por petición pero puede quedarse colgado en
+# runners de GitHub Actions: el timeout de lectura se deja en 30 s y el número
+# de intentos en 5 con backoff exponencial (2, 4, 8, 16 s) antes de considerar
+# la fuente primaria caída y pasar al plan B oficial del CDN de NBA.
+STATS_SCHEDULE_ENDPOINT = "scheduleleaguev2"
+STATS_CONNECT_TIMEOUT = 15.0
+STATS_READ_TIMEOUT = 30.0
+STATS_MAX_ATTEMPTS = 5
+CDN_CONNECT_TIMEOUT = 15.0
+CDN_READ_TIMEOUT = 30.0
+CDN_MAX_ATTEMPTS = 4
+CDN_MAX_RESPONSE_BYTES = 25_000_000
 
-def source_games(season: str) -> list[dict[str, Any]]:
-    def request() -> dict[str, Any]:
-        response = NBAStatsHTTP().send_api_request(
-            "scheduleleaguev2",
-            {"LeagueID": "00", "Season": season},
-            timeout=60,
-            raise_exception_on_error=True,
-        )
-        return response.get_dict()
+# El CDN de NBA (cdn.nba.com) sirve la misma estructura leagueSchedule que
+# scheduleleaguev2. Solo se usa como fuente de respaldo y siempre se valida
+# temporada, IDs de partido, fechas, equipos, estados y resultados.
+CDN_SCHEDULE_URLS = (
+    "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2_1.json",
+    "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json",
+)
 
-    payload = retry(request, f"scheduleleaguev2 {season}")
+# Cabeceras de navegador para el CDN: STATS_HEADERS incluye Host=stats.nba.com,
+# que en cdn.nba.com provoca un bucle de redirecciones www.nba.com -> error.
+CDN_HEADERS = {
+    key: value
+    for key, value in STATS_HEADERS.items()
+    if key.lower() not in {"host", "origin"}
+}
+
+
+@dataclass(frozen=True)
+class ScheduleFetchResult:
+    games: list[dict[str, Any]]
+    source: str
+
+
+class ScheduleSourceError(RuntimeError):
+    """Error de obtención del calendario de una fuente concreta."""
+
+
+def _clean_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    # requests rellena Host automáticamente. Enviar "Host: stats.nba.com" a
+    # cdn.nba.com hace que Akamai redirija a www.nba.com y de ahí a
+    # stats.nba.com/error/, en un bucle infinito de redirecciones.
+    blocked = {"host", "origin", "content-length"}
+    return {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in blocked
+    }
+
+
+def _extract_schedule_games(
+    payload: dict[str, Any],
+    season: str,
+    source_label: str,
+) -> list[dict[str, Any]]:
     schedule = payload.get("leagueSchedule")
     if not isinstance(schedule, dict):
-        raise RuntimeError("scheduleleaguev2 no devolvió leagueSchedule")
+        raise ScheduleSourceError(
+            f"{source_label} no devolvió leagueSchedule"
+        )
 
     returned_season = str(schedule.get("seasonYear") or "")
     if returned_season != season:
-        raise RuntimeError(
+        raise ScheduleSourceError(
             f"Temporada inesperada: esperada {season}, recibida "
             f"{returned_season}"
         )
 
     game_dates = schedule.get("gameDates")
     if not isinstance(game_dates, list):
-        raise RuntimeError("scheduleleaguev2 no devolvió gameDates")
+        raise ScheduleSourceError(f"{source_label} no devolvió gameDates")
 
     games = [
         game
@@ -68,8 +119,148 @@ def source_games(season: str) -> list[dict[str, Any]]:
         if isinstance(game, dict)
     ]
     if not games:
-        raise RuntimeError(f"scheduleleaguev2 no devolvió partidos para {season}")
+        raise ScheduleSourceError(
+            f"{source_label} no devolvió partidos para {season}"
+        )
     return games
+
+
+def fetch_stats_schedule(season: str) -> ScheduleFetchResult:
+    """Fuente primaria: stats.nba.com/stats/scheduleleaguev2 vía nba_api.
+
+    Usa una sesión requests propia y limpia (sin cookies persistentes) para
+    evitar que se contamine con la sesión global de nba_api o con respuestas
+    anteriores. La sesión se reutiliza en todos los reintentos para aprovechar
+    keep-alive y se cierra al terminar.
+    """
+    session = requests.Session()
+    session.trust_env = True
+
+    def request() -> dict[str, Any]:
+        http = NBAStatsHTTP()
+        http.set_session(session)
+        response = http.send_api_request(
+            STATS_SCHEDULE_ENDPOINT,
+            {"LeagueID": "00", "Season": season},
+            timeout=(STATS_CONNECT_TIMEOUT, STATS_READ_TIMEOUT),
+            raise_exception_on_error=True,
+        )
+        return response.get_dict()
+
+    started = time.monotonic()
+    try:
+        payload = retry(
+            request,
+            f"{STATS_SCHEDULE_ENDPOINT} {season}",
+            max_attempts=STATS_MAX_ATTEMPTS,
+            should_retry=_is_retriable_request_error,
+        )
+        games = _extract_schedule_games(payload, season, STATS_SCHEDULE_ENDPOINT)
+        LOGGER.info(
+            "Calendario obtenido de stats.nba.com: temporada=%s, partidos=%s, "
+            "tiempo=%.2fs",
+            season,
+            len(games),
+            time.monotonic() - started,
+        )
+        return ScheduleFetchResult(games=games, source="stats.nba.com")
+    except ScheduleSourceError:
+        raise
+    except Exception as error:
+        raise ScheduleSourceError(
+            f"stats.nba.com no respondió para {season}: {error}"
+        ) from error
+    finally:
+        session.close()
+
+
+def _is_retriable_request_error(error: Exception) -> bool:
+    """Reintenta timeouts, cortes de conexión, 429 y 5xx; no 4xx de cliente."""
+    if isinstance(error, ScheduleSourceError):
+        return False
+    if isinstance(error, requests.HTTPError):
+        response = error.response
+        if response is None:
+            return True
+        return response.status_code == 429 or response.status_code >= 500
+    return True
+
+
+def fetch_cdn_schedule(season: str) -> ScheduleFetchResult:
+    """Fuente de respaldo: JSON oficial del CDN de NBA (cdn.nba.com).
+
+    Se usa cuando stats.nba.com no responde tras agotar los reintentos. El
+    resultado se valida exactamente igual que la fuente primaria: temporada,
+    gameId, equipos NBA, fechas, estados y puntuaciones.
+    """
+    last_error: Exception | None = None
+    for url in CDN_SCHEDULE_URLS:
+        def request(current_url: str = url) -> dict[str, Any]:
+            with requests.Session() as session:
+                session.trust_env = True
+                response = session.get(
+                    current_url,
+                    headers=_clean_headers(CDN_HEADERS),
+                    timeout=(CDN_CONNECT_TIMEOUT, CDN_READ_TIMEOUT),
+                    allow_redirects=False,
+                )
+                response.raise_for_status()
+                content = response.content
+                if len(content) > CDN_MAX_RESPONSE_BYTES:
+                    raise ScheduleSourceError(
+                        f"Respuesta demasiado grande en {current_url}: "
+                        f"{len(content)} bytes"
+                    )
+                try:
+                    payload = response.json()
+                except ValueError as error:
+                    raise ScheduleSourceError(
+                        f"Respuesta no JSON en {current_url}: {error}"
+                    ) from error
+                return payload
+
+        try:
+            payload = retry(
+                request,
+                f"CDN NBA {url}",
+                max_attempts=CDN_MAX_ATTEMPTS,
+                should_retry=_is_retriable_request_error,
+            )
+            games = _extract_schedule_games(payload, season, url)
+            LOGGER.info(
+                "Calendario obtenido del CDN oficial de NBA: temporada=%s, "
+                "partidos=%s, url=%s",
+                season,
+                len(games),
+                url,
+            )
+            return ScheduleFetchResult(games=games, source="cdn.nba.com")
+        except Exception as error:
+            last_error = error
+            LOGGER.warning("CDN NBA no válido en %s: %s", url, error)
+            continue
+
+    raise ScheduleSourceError(
+        f"No fue posible obtener el calendario de {season} ni desde "
+        f"stats.nba.com ni desde cdn.nba.com: {last_error}"
+    )
+
+
+def source_games(season: str) -> ScheduleFetchResult:
+    """Obtiene los partidos de la temporada desde la fuente más fiable.
+
+    Orden: stats.nba.com (fuente oficial y primaria) y, si todas las
+    tentativas fallan por timeout/red, el CDN oficial de NBA. Nunca devuelve
+    datos parciales ni inventados: si ambas fuentes fallan, lanza error.
+    """
+    try:
+        return fetch_stats_schedule(season)
+    except ScheduleSourceError as stats_error:
+        LOGGER.warning(
+            "Fuente primaria agotada (%s); se intenta el CDN oficial de NBA",
+            stats_error,
+        )
+    return fetch_cdn_schedule(season)
 
 
 def parse_game_datetime(value: Any) -> datetime:
@@ -309,7 +500,8 @@ def run_ingestion(client: Client, season: str) -> int:
     )
 
     try:
-        source = source_games(season)
+        fetched = source_games(season)
+        source = fetched.games
         teams_by_external_id = fetch_teams(client)
         rows, validation_errors, status_counts, skipped = build_game_rows(
             source,
@@ -327,6 +519,7 @@ def run_ingestion(client: Client, season: str) -> int:
         error_message = "; ".join(errors[:10]) if errors else None
         metadata = {
             "season": season,
+            "source": fetched.source,
             "status_counts": dict(status_counts),
             "teams_mapped": len(teams_by_external_id),
             "skipped_non_nba": len(skipped),
@@ -345,8 +538,9 @@ def run_ingestion(client: Client, season: str) -> int:
         )
 
         LOGGER.info(
-            "Ingesta terminada: procesados=%s, upserted=%s, "
+            "Ingesta terminada: fuente=%s, procesados=%s, upserted=%s, "
             "errores=%s, estado=%s",
+            fetched.source,
             len(source),
             upserted,
             failed,
@@ -370,7 +564,8 @@ def run_ingestion(client: Client, season: str) -> int:
 
 
 def run_dry_run(client: Client, season: str) -> int:
-    source = source_games(season)
+    fetched = source_games(season)
+    source = fetched.games
     teams_by_external_id = fetch_teams(client)
     rows, errors, status_counts, skipped = build_game_rows(
         source,
@@ -379,8 +574,9 @@ def run_dry_run(client: Client, season: str) -> int:
         utc_now(),
     )
     LOGGER.info(
-        "Dry-run: fuente=%s, equipos=%s, filas_validas=%s, "
+        "Dry-run: origen=%s, partidos_fuente=%s, equipos=%s, filas_validas=%s, "
         "errores=%s, omitidos_no_nba=%s, estados=%s",
+        fetched.source,
         len(source),
         len(teams_by_external_id),
         len(rows),
@@ -394,13 +590,14 @@ def run_dry_run(client: Client, season: str) -> int:
 
 
 def run_check_only(client: Client, season: str) -> int:
-    source = source_games(season)
+    fetched = source_games(season)
     teams_by_external_id = fetch_teams(client)
     LOGGER.info(
-        "Check-only: Supabase OK, equipos=%s, partidos_fuente=%s, "
+        "Check-only: Supabase OK, equipos=%s, origen=%s, partidos_fuente=%s, "
         "temporada=%s",
         len(teams_by_external_id),
-        len(source),
+        fetched.source,
+        len(fetched.games),
         season,
     )
     return 0

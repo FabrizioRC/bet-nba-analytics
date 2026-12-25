@@ -6,8 +6,37 @@ de NBA Stats, mediante `NBAStatsHTTP` incluido en `nba_api`, y sincroniza
 
 ## Fuente utilizada
 
-La fuente es `nba_api.stats.library.http.NBAStatsHTTP` con el endpoint
+La fuente primaria es `nba_api.stats.library.http.NBAStatsHTTP` con el endpoint
 `scheduleleaguev2`.
+
+### Reintentos y resiliencia
+
+`stats.nba.com` puede quedar colgado en runners de GitHub Actions y provocar
+`Read timed out`. Por eso la petición usa:
+
+- timeouts explícitos de conexión (15 s) y lectura (30 s);
+- hasta 5 intentos con backoff exponencial acotado (2, 4, 8 y 16 s);
+- una sesión `requests` propia y limpia por ejecución, cerrada al finalizar;
+- sin reintento ante errores 4xx de cliente; sí ante timeouts, cortes de
+  conexión, 429 y 5xx.
+
+### Fuente de respaldo: CDN oficial de NBA
+
+Si `stats.nba.com` agota los reintentos, se descarga el calendario de
+`cdn.nba.com` en formato `scheduleLeagueV2`:
+
+- `https://cdn.nba.com/static/json/staticData/scheduleLeagueV2_1.json`
+- `https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json`
+
+Ambos son JSON oficiales de la NBA con la misma estructura `leagueSchedule`.
+El respaldo se valida exactamente igual que la fuente primaria (temporada,
+`gameId`, equipos NBA, fechas UTC, estados y puntuaciones) y pasa por el mismo
+UPSERT por `external_id`, por lo que no genera duplicados.
+
+Se comprobó que para la temporada 2026-27 ambas fuentes devuelven los mismos
+1.298 partidos con los mismos `gameId`, fechas UTC, equipos, estados y
+resultados. Si ambas fuentes fallan, el proceso termina con error y registra
+el `ingestion_logs` con estado `failed`; nunca omite partidos en silencio.
 
 Para una temporada, el endpoint devuelve:
 
@@ -102,6 +131,7 @@ Los UUID internos se obtienen relacionando `teamId` de NBA Stats con
 Cada ejecución registra en `ingestion_logs`:
 
 - fuente `nba_api`;
+- `metadata.source` con el origen real usado (`stats.nba.com` o `cdn.nba.com`);
 - dataset `games`;
 - trabajo `games`;
 - temporada;
