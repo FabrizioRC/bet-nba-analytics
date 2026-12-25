@@ -80,9 +80,11 @@ python scripts/generar_datos_nba.py
 
 ## Ingesta real de jugadores
 
-La ingesta de jugadores NBA utiliza `nba_api` y Supabase mediante una clave
-`service_role` exclusiva del backend. Consulta
-[docs/INGESTION_PLAYERS.md](docs/INGESTION_PLAYERS.md) para instalar,
+La ingesta de jugadores NBA utiliza `nba_api` (`CommonAllPlayers` + catálogo
+estático) y Supabase mediante una clave `service_role` exclusiva del backend.
+Si `stats.nba.com` no responde en GitHub Actions, usa los rosters públicos de
+ESPN como respaldo conservando los ~5.200 jugadores históricos y sus IDs NBA.
+Consulta [docs/INGESTION_PLAYERS.md](docs/INGESTION_PLAYERS.md) para instalar,
 verificar y ejecutar el proceso.
 
 ## Ingesta real de partidos

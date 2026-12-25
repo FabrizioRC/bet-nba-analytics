@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
+import time
+import unicodedata
 import uuid
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any
 
 import requests
@@ -30,6 +37,47 @@ JOB = "players"
 UPSERT_BATCH_SIZE = 100
 STATS_CONNECT_TIMEOUT = 15.0
 STATS_READ_TIMEOUT = 45.0
+
+# Fuente de respaldo alternativa: rosters públicos de ESPN. stats.nba.com
+# responde Read timed out en runners de GitHub Actions, mientras que
+# site.api.espn.com es accesible sin claves y publica los rosters de los 30
+# equipos de la temporada en curso (nombre, equipo, posición, altura y peso).
+ESPN_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
+ESPN_ROSTER_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/roster"
+)
+ESPN_CONNECT_TIMEOUT = 15.0
+ESPN_READ_TIMEOUT = 25.0
+ESPN_MAX_ATTEMPTS = 4
+ESPN_MAX_RESPONSE_BYTES = 25_000_000
+ESPN_MAX_WORKERS = 8
+# Un roster completo de los 30 equipos debe traer ~500 jugadores: si ESPN
+# devuelve una cifra muy inferior, se considera una respuesta incompleta y no
+# se toca `players` (mejor fallar que marcar inactivos de forma errónea).
+ESPN_MIN_ROSTER_PLAYERS = 300
+
+# ESPN usa sus propias abreviaturas de equipo en algunos casos.
+ESPN_TEAM_ABBREVIATIONS = {
+    "GS": "GSW",
+    "NY": "NYK",
+    "SA": "SAS",
+    "NO": "NOP",
+    "UTAH": "UTA",
+    "PHO": "PHX",
+    "WSH": "WAS",
+    "BKL": "BKN",
+    "NOR": "NOP",
+}
+
+_NAME_SUFFIX_PATTERN = re.compile(r"\s+(jr|sr|ii|iii|iv|v)$")
+
+
+@dataclass(frozen=True)
+class PlayersFetchResult:
+    players: list[dict[str, Any]]
+    active_ids: set[int]
+    source: str
+    match_errors: list[str] = field(default_factory=list)
 
 
 def source_players() -> tuple[list[dict[str, Any]], set[int]]:
@@ -107,11 +155,487 @@ def source_players() -> tuple[list[dict[str, Any]], set[int]]:
     return list(source_by_id.values()), active_ids
 
 
+def fetch_existing_players(client: Client) -> list[dict[str, Any]]:
+    """Lee las filas actuales de `players` en Supabase (paginado).
+
+    Se usa para no perder jugadores históricos que no estén en el catálogo
+    estático y para desempatar homónimos por su estado activo actual.
+    """
+    from ingestion_common import PAGE_SIZE
+
+    players: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request() -> Any:
+            return (
+                client.table("players")
+                .select("external_id,full_name,first_name,last_name,is_active")
+                .order("external_id")
+                .range(start, end)
+                .execute()
+            )
+
+        response = retry(request, f"consulta players {start}-{end}")
+        page = response.data or []
+        if not page:
+            break
+        players.extend(page)
+        if len(page) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+    return players
+
+
+def players_source(
+    existing_players: list[dict[str, Any]] | None = None,
+) -> PlayersFetchResult:
+    """Obtiene los jugadores desde la fuente más fiable.
+
+    Orden: nba_api (CommonAllPlayers + catálogo estático, fuente primaria) y,
+    si stats.nba.com agota los reintentos, los rosters públicos de ESPN. En el
+    fallback ESPN se conserva el catálogo histórico completo de nba_api (más
+    cualquier fila ya existente en Supabase) y solo se actualizan activos,
+    equipos y el emparejamiento por nombre contra los IDs NBA existentes.
+    """
+    try:
+        all_players, active_ids = source_players()
+        return PlayersFetchResult(
+            players=all_players,
+            active_ids=active_ids,
+            source="stats.nba.com",
+        )
+    except Exception as stats_error:  # noqa: BLE001
+        LOGGER.warning(
+            "Fuente primaria de jugadores agotada (%s); se intenta ESPN",
+            stats_error,
+        )
+    all_players, active_ids, source, match_errors = _fetch_espn_players(
+        existing_players
+    )
+    return PlayersFetchResult(
+        players=all_players,
+        active_ids=active_ids,
+        source=source,
+        match_errors=match_errors,
+    )
+
+
+def _normalize_player_name(value: Any) -> str:
+    """Normaliza un nombre para comparar entre ESPN y nba_api/Supabase.
+
+    Quita acentos/marcas diacríticas, baja a minúsculas, elimina puntuación y
+    colapsa espacios. No elimina sufijos (Jr., II...), que distinguen
+    jugadores homónimos (p. ej. Gary Payton vs Gary Payton II).
+    """
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9 ]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _normalize_player_name_without_suffix(value: Any) -> str:
+    return _NAME_SUFFIX_PATTERN.sub("", _normalize_player_name(value))
+
+
+def _espn_team_abbreviation(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    return ESPN_TEAM_ABBREVIATIONS.get(text, text)
+
+
+def _fetch_json(url: str, *, params: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Descarga un JSON de ESPN con timeout, tamaño máximo y reintentos."""
+
+    def request() -> dict[str, Any]:
+        with requests.Session() as session:
+            session.trust_env = True
+            response = session.get(
+                url,
+                params=dict(params or {}),
+                timeout=(ESPN_CONNECT_TIMEOUT, ESPN_READ_TIMEOUT),
+            )
+            response.raise_for_status()
+            content = response.content
+            if len(content) > ESPN_MAX_RESPONSE_BYTES:
+                raise RuntimeError(
+                    f"Respuesta ESPN demasiado grande en {url}: "
+                    f"{len(content)} bytes"
+                )
+            try:
+                payload = response.json()
+            except ValueError as error:
+                raise RuntimeError(
+                    f"Respuesta ESPN no JSON en {url}: {error}"
+                ) from error
+            if not isinstance(payload, dict):
+                raise RuntimeError(f"Respuesta ESPN inválida en {url}")
+            return payload
+
+    return retry(
+        request,
+        f"ESPN {url}",
+        max_attempts=ESPN_MAX_ATTEMPTS,
+        should_retry=_is_retriable_http_error,
+    )
+
+
+def _is_retriable_http_error(error: Exception) -> bool:
+    """Reintenta timeouts, cortes, 429 y 5xx; no 4xx de cliente."""
+    if isinstance(error, requests.HTTPError):
+        response = error.response
+        if response is None:
+            return True
+        return response.status_code == 429 or response.status_code >= 500
+    return True
+
+
+def fetch_espn_teams() -> dict[str, int]:
+    """Devuelve {abreviatura NBA: id de equipo de ESPN} de los 30 equipos."""
+    payload = _fetch_json(ESPN_TEAMS_URL)
+    sports = payload.get("sports") or []
+    if not isinstance(sports, list) or not sports:
+        raise RuntimeError("ESPN no devolvió sports en teams")
+    league = (sports[0].get("leagues") or [None])[0]
+    teams = (league or {}).get("teams") if isinstance(league, Mapping) else None
+    if not isinstance(teams, list) or not teams:
+        raise RuntimeError("ESPN no devolvió teams")
+    result: dict[str, int] = {}
+    for item in teams:
+        team = item.get("team") if isinstance(item, Mapping) else None
+        if not isinstance(team, Mapping):
+            continue
+        abbreviation = _espn_team_abbreviation(team.get("abbreviation"))
+        try:
+            espn_team_id = int(team.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if abbreviation and espn_team_id > 0:
+            result[abbreviation] = espn_team_id
+    if len(result) < 30:
+        raise RuntimeError(
+            f"ESPN devolvió {len(result)} equipos NBA mapeables (esperados 30)"
+        )
+    return result
+
+
+def fetch_espn_rosters(teams: Mapping[str, int]) -> list[dict[str, Any]]:
+    """Descarga los 30 rosters de ESPN y devuelve sus atletas.
+
+    Cada atleta se devuelve con la abreviatura del equipo (no el id ESPN) para
+    poder resolver el `team_id` interno vía `teams.external_id`.
+    """
+
+    def fetch_roster(item: tuple[str, int]) -> list[dict[str, Any]]:
+        abbreviation, espn_team_id = item
+        url = ESPN_ROSTER_URL.format(team_id=espn_team_id)
+        payload = _fetch_json(url)
+        athletes = payload.get("athletes")
+        if not isinstance(athletes, list):
+            raise RuntimeError(f"ESPN roster sin athletes para {abbreviation}")
+        result: list[dict[str, Any]] = []
+        for athlete in athletes:
+            if not isinstance(athlete, Mapping):
+                continue
+            status = athlete.get("status") or {}
+            status_type = str(status.get("type") or "").strip().lower()
+            result.append(
+                {
+                    "espn_id": str(athlete.get("id") or ""),
+                    "full_name": str(athlete.get("fullName") or "").strip(),
+                    "first_name": str(athlete.get("firstName") or "").strip(),
+                    "last_name": str(athlete.get("lastName") or "").strip(),
+                    "position": str(
+                        (athlete.get("position") or {}).get("abbreviation") or ""
+                    ).strip(),
+                    "height_inches": athlete.get("height"),
+                    "weight_lbs": athlete.get("weight"),
+                    "team_abbreviation": abbreviation,
+                    "active": status_type == "active",
+                }
+            )
+        return result
+
+    athletes: list[dict[str, Any]] = []
+    failed: list[tuple[str, str]] = []
+
+    def safe_fetch(
+        item: tuple[str, int],
+    ) -> tuple[tuple[str, int], list[dict[str, Any]] | None, Exception | None]:
+        try:
+            return item, fetch_roster(item), None
+        except Exception as error:  # noqa: BLE001
+            return item, None, error
+
+    with ThreadPoolExecutor(max_workers=ESPN_MAX_WORKERS) as pool:
+        for item, roster, error in pool.map(safe_fetch, teams.items()):
+            if error is not None or roster is None:
+                failed.append((item[0], str(error)))
+                LOGGER.warning(
+                    "Roster ESPN falló para %s: %s",
+                    item[0],
+                    error,
+                )
+                continue
+            athletes.extend(roster)
+
+    if failed:
+        # Un roster ausente dejaría jugadores reales sin equipo: se reintenta
+        # de forma secuencial antes de rendirse.
+        for abbreviation, _ in failed:
+            espn_team_id = teams.get(abbreviation)
+            if espn_team_id is None:
+                continue
+            try:
+                athletes.extend(fetch_roster((abbreviation, espn_team_id)))
+            except Exception as error:  # noqa: BLE001
+                raise RuntimeError(
+                    f"ESPN no pudo descargar el roster de {abbreviation}: {error}"
+                ) from error
+
+    if len(athletes) < ESPN_MIN_ROSTER_PLAYERS:
+        raise RuntimeError(
+            f"ESPN devolvió solo {len(athletes)} jugadores en rosters "
+            f"(mínimo esperado {ESPN_MIN_ROSTER_PLAYERS})"
+        )
+    return athletes
+
+
+def _build_name_index(
+    catalog: Iterable[Mapping[str, Any]],
+) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    """Índices nombre normalizado -> external_ids para emparejar sin adivinar."""
+    by_exact: dict[str, list[int]] = defaultdict(list)
+    by_no_suffix: dict[str, list[int]] = defaultdict(list)
+    for item in catalog:
+        try:
+            external_id = int(item.get("external_id") or item.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if external_id <= 0:
+            continue
+        full_name = item.get("full_name")
+        if not full_name:
+            continue
+        by_exact[_normalize_player_name(full_name)].append(external_id)
+        by_no_suffix[_normalize_player_name_without_suffix(full_name)].append(
+            external_id
+        )
+    return dict(by_exact), dict(by_no_suffix)
+
+
+def match_espn_athlete(
+    athlete: Mapping[str, Any],
+    by_exact: Mapping[str, list[int]],
+    by_no_suffix: Mapping[str, list[int]],
+    known_active_ids: set[int] | None = None,
+) -> tuple[int | None, str | None]:
+    """Devuelve el external_id NBA de un atleta ESPN o (None, motivo).
+
+    Reglas conservadoras para no asignar IDs incorrectos:
+    1. coincidencia exacta única de nombre normalizado (con sufijo Jr./II);
+    2. si no, coincidencia única sin sufijo;
+    3. si varias filas comparten nombre/sin-sufijo, solo se acepta si entre
+       los candidatos hay exactamente un jugador actualmente activo (los
+       homónimos históricos quedan inactivos y no generan ambigüedad).
+    Si ninguna regla produce un único candidato, se omite el atleta y se
+    registra el motivo; nunca se inventa un ID.
+    """
+    full_name = str(athlete.get("full_name") or "").strip()
+    if not full_name:
+        return None, "atleta ESPN sin nombre"
+
+    active_ids = known_active_ids or set()
+
+    def disambiguate(candidates: list[int], rule: str) -> tuple[int | None, str | None]:
+        if not candidates:
+            return None, None
+        if len(candidates) == 1:
+            return candidates[0], rule
+        active_candidates = [cid for cid in candidates if cid in active_ids]
+        if len(active_candidates) == 1:
+            return active_candidates[0], f"{rule}+unico_activo"
+        return None, (
+            f"nombre ambiguo en {rule}: {sorted(set(candidates))}"
+        )
+
+    result, rule = disambiguate(
+        list(by_exact.get(_normalize_player_name(full_name), [])),
+        "exacto",
+    )
+    if result is not None:
+        return result, rule
+
+    result, rule = disambiguate(
+        list(by_no_suffix.get(_normalize_player_name_without_suffix(full_name), [])),
+        "sin_sufijo",
+    )
+    if result is not None:
+        return result, rule
+
+    if rule is not None:
+        return None, rule
+    return None, f"nombre no encontrado: {full_name!r}"
+
+
+def build_espn_source_players(
+    athletes: list[Mapping[str, Any]],
+    static_players: list[Mapping[str, Any]],
+    existing_players: list[Mapping[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], set[int], list[str]]:
+    """Construye el catálogo completo de jugadores con rosters ESPN.
+
+    - Base: catálogo estático de nba_api (histórico, con IDs NBA reales).
+    - Si se pasa `existing_players` (filas de Supabase), se incluyen también
+      sus IDs aunque no estén en el catálogo estático, para no perder filas
+      existentes.
+    - Los atletas de ESPN se emparejan por nombre a esos IDs; los activos
+      actualizan nombre, equipo y se marcan `is_active=True`.
+
+    Devuelve (jugadores, active_ids, errores_de_emparejamiento).
+    El resultado tiene la misma forma que `source_players()` para reutilizar
+    `validate_player`, `build_player_rows` y el UPSERT.
+    """
+    source_by_id: dict[int, dict[str, Any]] = {}
+    for player in static_players:
+        external_id = int(player["id"])
+        source_by_id[external_id] = {
+            "id": external_id,
+            "full_name": str(player.get("full_name") or "").strip(),
+            "first_name": player.get("first_name"),
+            "last_name": player.get("last_name"),
+            "team_id": None,
+            "_known": True,
+        }
+
+    known_active_ids: set[int] = set()
+    if existing_players:
+        for player in existing_players:
+            external_id = int(player["external_id"])
+            if player.get("is_active"):
+                known_active_ids.add(external_id)
+            # Las filas de Supabase son la fuente de nombres más completa y
+            # autoritativa (el catálogo estático no trae first/last_name): se
+            # conservan siempre para no degradar nombres existentes.
+            base = source_by_id.get(external_id, {})
+            source_by_id[external_id] = {
+                **base,
+                "id": external_id,
+                "full_name": str(player.get("full_name") or "").strip()
+                or base.get("full_name"),
+                "first_name": player.get("first_name") or base.get("first_name"),
+                "last_name": player.get("last_name") or base.get("last_name"),
+                "team_id": None,
+                "_known": True,
+            }
+
+    search_catalog = [
+        {
+            "external_id": external_id,
+            "full_name": entry["full_name"],
+        }
+        for external_id, entry in source_by_id.items()
+    ]
+    by_exact, by_no_suffix = _build_name_index(search_catalog)
+
+    active_ids: set[int] = set()
+    errors: list[str] = []
+    for athlete in athletes:
+        if not athlete.get("active", True):
+            continue
+        team_abbreviation = str(athlete.get("team_abbreviation") or "").strip()
+        full_name = str(athlete.get("full_name") or "").strip()
+        if not full_name:
+            errors.append("Atleta ESPN sin nombre")
+            continue
+        external_id, rule = match_espn_athlete(
+            athlete,
+            by_exact,
+            by_no_suffix,
+            known_active_ids,
+        )
+        if external_id is None:
+            errors.append(
+                f"Atleta ESPN {full_name!r} ({team_abbreviation}): {rule}"
+            )
+            continue
+        if external_id in active_ids:
+            errors.append(
+                f"external_id duplicado en rosters ESPN: {external_id} "
+                f"({full_name!r})"
+            )
+            continue
+        active_ids.add(external_id)
+        existing = source_by_id.get(external_id, {})
+        # Se conserva el nombre oficial ya conocido (catálogo nba_api o
+        # Supabase) y el de ESPN solo rellena si faltaba: ESPN suele omitir
+        # diacríticos (Pacome en vez de Pacôme). El equipo sí es el actual del
+        # roster ESPN.
+        source_by_id[external_id] = {
+            **existing,
+            "id": external_id,
+            "full_name": existing.get("full_name") or full_name,
+            "first_name": existing.get("first_name")
+            or athlete.get("first_name")
+            or full_name,
+            "last_name": existing.get("last_name") or athlete.get("last_name"),
+            "team_abbreviation": team_abbreviation,
+            "_matched_by": rule,
+        }
+        LOGGER.debug(
+            "Atleta ESPN %s emparejado con external_id %s (%s)",
+            full_name,
+            external_id,
+            rule,
+        )
+
+    if not active_ids:
+        raise RuntimeError("ESPN no devolvió jugadores activos")
+
+    # Salvaguarda contra degradación masiva: si ESPN reconoce menos de la
+    # mitad de los activos previos, es más probable una respuesta incompleta
+    # de ESPN que un traspaso masivo de jugadores. Mejor fallar que marcar
+    # cientos de jugadores como inactivos por error.
+    if known_active_ids:
+        still_active = len(known_active_ids & active_ids)
+        if still_active < max(1, len(known_active_ids) // 2):
+            raise RuntimeError(
+                "ESPN parece incompleto: solo reconoce "
+                f"{still_active} de {len(known_active_ids)} activos previos"
+            )
+
+    return list(source_by_id.values()), active_ids, errors
+
+
+def _fetch_espn_players(
+    existing_players: list[Mapping[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], set[int], str, list[str]]:
+    started = time.monotonic()
+    teams = fetch_espn_teams()
+    athletes = fetch_espn_rosters(teams)
+    all_players, active_ids, errors = build_espn_source_players(
+        athletes,
+        nba_players.get_players(),
+        existing_players,
+    )
+    LOGGER.info(
+        "Jugadores obtenidos de ESPN: activos=%s, catalogo=%s, "
+        "errores_emparejamiento=%s, tiempo=%.2fs",
+        len(active_ids),
+        len(all_players),
+        len(errors),
+        time.monotonic() - started,
+    )
+    return all_players, active_ids, "espn", errors
+
+
 def validate_player(
     source_player: dict[str, Any],
     active_ids: set[int],
     teams_by_external_id: dict[int, str],
     ingested_at: str,
+    teams_by_abbreviation: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     try:
         external_id = int(source_player["id"])
@@ -146,6 +670,18 @@ def validate_player(
                 f"Jugador activo {external_id} sin equipo NBA válido "
                 f"(team_id={team_external_id})",
             )
+    elif teams_by_abbreviation is not None:
+        abbreviation = str(
+            source_player.get("team_abbreviation") or ""
+        ).strip().upper()
+        if abbreviation:
+            team_id = teams_by_abbreviation.get(abbreviation)
+            if team_id is None and is_active:
+                return (
+                    None,
+                    f"Jugador activo {external_id} con equipo ESPN "
+                    f"no reconocido ({abbreviation})",
+                )
 
     payload = {
         "external_id": external_id,
@@ -165,6 +701,7 @@ def build_player_rows(
     active_ids: set[int],
     teams_by_external_id: dict[int, str],
     ingested_at: str,
+    teams_by_abbreviation: Mapping[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, int]:
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -177,6 +714,7 @@ def build_player_rows(
             active_ids,
             teams_by_external_id,
             ingested_at,
+            teams_by_abbreviation=teams_by_abbreviation,
         )
         if error:
             errors.append(error)
@@ -222,6 +760,38 @@ def upsert_players(
     return upserted, errors, failed_records
 
 
+def _fetch_team_abbreviations(client: Client) -> dict[str, str]:
+    """Mapa abreviatura (ATL, GSW...) -> UUID interno de `teams`."""
+    from ingestion_common import PAGE_SIZE
+
+    teams: dict[str, str] = {}
+    start = 0
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request() -> Any:
+            return (
+                client.table("teams")
+                .select("id,abbreviation")
+                .order("abbreviation")
+                .range(start, end)
+                .execute()
+            )
+
+        response = retry(request, f"consulta teams {start}-{end}")
+        page = response.data or []
+        if not page:
+            break
+        for row in page:
+            abbreviation = str(row.get("abbreviation") or "").strip().upper()
+            if abbreviation:
+                teams[abbreviation] = str(row["id"])
+        if len(page) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+    return teams
+
+
 def run_ingestion(client: Client) -> int:
     started_at = utc_now()
     run_id = str(uuid.uuid4())
@@ -235,29 +805,45 @@ def run_ingestion(client: Client) -> int:
     )
 
     try:
-        all_players, active_ids = source_players()
         teams_by_external_id = fetch_teams(client)
+        teams_by_abbreviation = _fetch_team_abbreviations(client)
+        existing_players = fetch_existing_players(client)
+        fetched = players_source(existing_players)
+        all_players = fetched.players
+        active_ids = fetched.active_ids
         rows, validation_errors, _, _ = build_player_rows(
             all_players,
             active_ids,
             teams_by_external_id,
             started_at,
+            teams_by_abbreviation=teams_by_abbreviation,
         )
         upserted, upsert_errors, failed_records = upsert_players(
             client,
             rows,
         )
-        errors = validation_errors + upsert_errors
-        failed = len(validation_errors) + failed_records
+        errors = (
+            list(fetched.match_errors)
+            + validation_errors
+            + upsert_errors
+        )
+        failed = (
+            len(fetched.match_errors)
+            + len(validation_errors)
+            + failed_records
+        )
         status = "success" if not errors else "partial"
         if upserted == 0 and errors:
             status = "failed"
 
         error_message = "; ".join(errors[:10]) if errors else None
         metadata = {
+            "season": current_season(),
+            "source": fetched.source,
             "active_source_count": len(active_ids),
             "inactive_source_count": len(all_players) - len(active_ids),
             "teams_mapped": len(teams_by_external_id),
+            "match_errors": len(fetched.match_errors),
             "error_samples": errors[:10],
         }
         update_ingestion_log(
@@ -273,8 +859,9 @@ def run_ingestion(client: Client) -> int:
         )
 
         LOGGER.info(
-            "Ingesta terminada: procesados=%s, upserted=%s, "
+            "Ingesta terminada: fuente=%s, procesados=%s, upserted=%s, "
             "errores=%s, estado=%s",
+            fetched.source,
             len(all_players),
             upserted,
             failed,
@@ -298,37 +885,48 @@ def run_ingestion(client: Client) -> int:
 
 
 def run_dry_run(client: Client) -> int:
-    all_players, active_ids = source_players()
     teams_by_external_id = fetch_teams(client)
+    teams_by_abbreviation = _fetch_team_abbreviations(client)
+    existing_players = fetch_existing_players(client)
+    fetched = players_source(existing_players)
+    all_players = fetched.players
+    active_ids = fetched.active_ids
     rows, errors, active_count, inactive_count = build_player_rows(
         all_players,
         active_ids,
         teams_by_external_id,
         utc_now(),
+        teams_by_abbreviation=teams_by_abbreviation,
     )
     LOGGER.info(
         "Dry-run: fuente=%s, activos=%s, inactivos=%s, "
-        "equipos=%s, filas_validas=%s, errores=%s",
-        len(all_players),
+        "equipos=%s, filas_validas=%s, errores=%s, "
+        "errores_emparejamiento=%s",
+        fetched.source,
         active_count,
         inactive_count,
         len(teams_by_external_id),
         len(rows),
         len(errors),
+        len(fetched.match_errors),
     )
-    for error in errors[:10]:
+    for error in (fetched.match_errors + errors)[:10]:
         LOGGER.warning(error)
-    return 0
+    return 0 if not (errors or fetched.match_errors) else 1
 
 
 def run_check_only(client: Client) -> int:
-    all_players, active_ids = source_players()
     teams_by_external_id = fetch_teams(client)
+    existing_players = fetch_existing_players(client)
+    fetched = players_source(existing_players)
     LOGGER.info(
-        "Check-only: Supabase OK, equipos=%s, jugadores_fuente=%s, activos=%s",
+        "Check-only: Supabase OK, equipos=%s, origen=%s, "
+        "jugadores_fuente=%s, activos=%s, existentes=%s",
         len(teams_by_external_id),
-        len(all_players),
-        len(active_ids),
+        fetched.source,
+        len(fetched.players),
+        len(fetched.active_ids),
+        len(existing_players),
     )
     return 0
 
