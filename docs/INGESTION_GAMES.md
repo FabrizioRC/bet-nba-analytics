@@ -35,8 +35,69 @@ UPSERT por `external_id`, por lo que no genera duplicados.
 
 Se comprobó que para la temporada 2026-27 ambas fuentes devuelven los mismos
 1.298 partidos con los mismos `gameId`, fechas UTC, equipos, estados y
-resultados. Si ambas fuentes fallan, el proceso termina con error y registra
-el `ingestion_logs` con estado `failed`; nunca omite partidos en silencio.
+resultados.
+
+### Fuente de respaldo alternativa: ESPN (scoreboard público)
+
+En runners de GitHub Actions se observaron dos bloqueos simultáneos:
+`stats.nba.com` responde `Read timed out` y `cdn.nba.com` devuelve
+`403 Forbidden`. Por eso, si el CDN oficial también falla, el proceso usa el
+scoreboard público de ESPN, que es accesible desde GitHub Actions y no requiere
+claves:
+
+- `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard`
+
+El endpoint acepta un solo día (`YYYYMMDD`): una petición por día. La respuesta
+de cualquier día de la temporada incluye `leagues[0].calendar` con todos los
+días del calendario, de modo que el proceso primero obtiene el calendario y
+luego descarga en paralelo los días con partidos (hilo por día, con sesión de
+`requests` propia, reintentos con backoff y timeout). El calendario cubre
+pretemporada, fase regular y playoffs.
+
+De cada evento se extraen `id`, `date`, los dos competidores (`homeAway`
+`home`/`away`), su `team.abbreviation` y `score`, y el estado
+(`competitions[0].status.type`: `state`/`name`). Los equipos se traducen de la
+abreviatura de ESPN a la abreviatura NBA/Supabase (`GS`→`GSW`, `NY`→`NYK`,
+`SA`→`SAS`, `NO`/`NOR`→`NOP`, `UTAH`→`UTA`, `PHO`→`PHX`, `WSH`→`WAS`,
+`BKL`→`BKN`) y de ahí al `teamId` oficial de NBA. Un equipo que no sea una de
+las 30 franquicias (por ejemplo `LON`, London Lions en un partido de
+pretemporada) se omite con la misma regla `NON_NBA_TEAM` que las otras fuentes.
+
+Estados ESPN → esquema de Supabase:
+
+- `pre` / `STATUS_SCHEDULED` → `scheduled`;
+- `in` / `STATUS_IN_PROGRESS` → `in_progress` (si aún no hay marcador se trata
+  como `scheduled`, sin resultado inventado);
+- `post` / `STATUS_FINAL` → `finished`;
+- `STATUS_POSTPONED` → `postponed`;
+- `STATUS_CANCELED` → `cancelled`.
+
+Los eventos convertidos pasan exactamente por `validate_game` y
+`build_game_rows`, por lo que se validan equipos, fecha, estado, puntuaciones y
+unicidad de IDs igual que con `nba_api`.
+
+#### IDs únicos sin duplicar partidos existentes
+
+ESPN no publica el `gameId` oficial de NBA. Para no degradar el esquema ni
+romper `player_game_stats` (que referencia `games.id` y usa el `external_id`
+de NBA), antes de convertir se leen los partidos de la temporada ya guardados
+en Supabase y se emparejan por pareja de equipos (visitante/local) y hora UTC:
+
+- primero con hora exacta;
+- si no hay coincidencia exacta, con la misma pareja de equipos y hasta 4 horas
+de diferencia (inicios retrasados o pequeñas diferencias entre fuentes);
+- si la coincidencia es ambigua (más de un partido posible) no se adivina.
+
+Cuando hay coincidencia se conserva el `external_id` de NBA de la fila
+existente y el UPSERT actualiza estado/marcador en lugar de insertar. Un evento
+que no existe en Supabase recibe un `external_id` estable con prefijo propio
+`ESPN-<eventId>`, único y sin colisión con los IDs numéricos de NBA. Si algún
+día del calendario no se puede descargar ni siquiera tras reintentos, la fuente
+ESPN falla con error (no devuelve un calendario parcial).
+
+Si las tres fuentes (`stats.nba.com`, `cdn.nba.com` y ESPN) fallan, el proceso
+termina con error y registra el `ingestion_logs` con estado `failed`; nunca
+omite partidos en silencio.
 
 Para una temporada, el endpoint devuelve:
 
@@ -131,7 +192,8 @@ Los UUID internos se obtienen relacionando `teamId` de NBA Stats con
 Cada ejecución registra en `ingestion_logs`:
 
 - fuente `nba_api`;
-- `metadata.source` con el origen real usado (`stats.nba.com` o `cdn.nba.com`);
+- `metadata.source` con el origen real usado (`stats.nba.com`, `cdn.nba.com` o
+  `espn`);
 - dataset `games`;
 - trabajo `games`;
 - temporada;

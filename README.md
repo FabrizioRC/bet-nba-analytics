@@ -88,7 +88,9 @@ verificar y ejecutar el proceso.
 ## Ingesta real de partidos
 
 La ingesta de partidos utiliza el endpoint oficial `scheduleleaguev2` de
-NBA Stats. Consulta [docs/INGESTION_GAMES.md](docs/INGESTION_GAMES.md).
+NBA Stats, con `cdn.nba.com` como respaldo oficial y el scoreboard público de
+ESPN como respaldo alternativo cuando ambas fuentes oficiales están bloqueadas
+en GitHub Actions. Consulta [docs/INGESTION_GAMES.md](docs/INGESTION_GAMES.md).
 
 ## Ingesta de estadísticas individuales
 

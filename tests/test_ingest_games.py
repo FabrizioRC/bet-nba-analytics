@@ -13,12 +13,21 @@ SCRIPTS_DIR = ROOT_DIR / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from ingest_games import (  # noqa: E402
+    NBA_TEAM_IDS,
     ScheduleSourceError,
+    _apply_existing_game_ids,
     _clean_headers,
+    _espn_event_to_source_game,
+    _extract_espn_events,
+    _extract_espn_season_days,
     _extract_schedule_games,
     _is_retriable_request_error,
+    _with_fallback_external_id,
     build_game_rows,
+    espn_event_status,
+    espn_team_abbreviation,
     fetch_cdn_schedule,
+    fetch_espn_schedule,
     normalize_game_status,
     parse_game_datetime,
     source_games,
@@ -47,6 +56,78 @@ def schedule_payload(season: str = "2026-27", games: list[dict] | None = None) -
                 {"gameDate": "2026-12-23T00:00:00", "games": games or [source_game()]}
             ],
         }
+    }
+
+
+def espn_event(
+    event_id: str = "401909097",
+    date: str = "2026-12-25T17:00Z",
+    home: tuple[str, str] = ("NY", "80"),
+    away: tuple[str, str] = ("SA", "81"),
+    status_name: str = "STATUS_FINAL",
+    state: str = "post",
+    completed: bool = True,
+) -> dict:
+    """Evento con la forma real del scoreboard de ESPN."""
+
+    def competitor(side: str, team: tuple[str, str]) -> dict:
+        abbreviation, score = team
+        return {
+            "id": "18" if side == "home" else "24",
+            "type": "team",
+            "homeAway": side,
+            "score": score,
+            "team": {"id": "18" if side == "home" else "24", "abbreviation": abbreviation},
+        }
+
+    return {
+        "id": event_id,
+        "date": date,
+        "name": "San Antonio Spurs at New York Knicks",
+        "shortName": f"{away[0]} @ {home[0]}",
+        "season": {"year": 2027, "type": 2, "slug": "regular-season"},
+        "competitions": [
+            {
+                "id": event_id,
+                "date": date,
+                "competitors": [
+                    competitor("home", home),
+                    competitor("away", away),
+                ],
+                "status": {
+                    "clock": 0.0,
+                    "period": 4,
+                    "type": {
+                        "id": "3",
+                        "name": status_name,
+                        "state": state,
+                        "completed": completed,
+                    },
+                },
+            }
+        ],
+    }
+
+
+def espn_scoreboard_payload(
+    business_date: str = "20261225",
+    events: list[dict] | None = None,
+    season_name: str = "2026-27",
+    calendar: list[str] | None = None,
+) -> dict:
+    return {
+        "leagues": [
+            {
+                "season": {"year": 2027, "displayName": season_name},
+                "calendar": calendar
+                if calendar is not None
+                else [
+                    "2026-10-03T07:00Z",
+                    "2026-12-25T08:00Z",
+                ],
+            }
+        ],
+        "events": events if events is not None else [espn_event()],
     }
 
 
@@ -213,9 +294,11 @@ class IngestGamesTests(unittest.TestCase):
         result = mock.Mock(games=[source_game()], source="stats.nba.com")
         with mock.patch("ingest_games.fetch_stats_schedule", return_value=result) as stats:
             with mock.patch("ingest_games.fetch_cdn_schedule") as cdn:
-                fetched = source_games("2026-27")
+                with mock.patch("ingest_games.fetch_espn_schedule") as espn:
+                    fetched = source_games("2026-27")
         stats.assert_called_once_with("2026-27")
         cdn.assert_not_called()
+        espn.assert_not_called()
         self.assertEqual(fetched.source, "stats.nba.com")
 
     def test_source_games_falls_back_to_cdn_on_stats_failure(self) -> None:
@@ -225,11 +308,40 @@ class IngestGamesTests(unittest.TestCase):
             side_effect=ScheduleSourceError("Read timed out"),
         ):
             with mock.patch("ingest_games.fetch_cdn_schedule", return_value=fallback) as cdn:
-                fetched = source_games("2026-27")
+                with mock.patch("ingest_games.fetch_espn_schedule") as espn:
+                    fetched = source_games("2026-27")
         cdn.assert_called_once_with("2026-27")
+        espn.assert_not_called()
         self.assertEqual(fetched.source, "cdn.nba.com")
 
-    def test_source_games_raises_when_both_sources_fail(self) -> None:
+    def test_source_games_falls_back_to_espn_when_stats_and_cdn_fail(self) -> None:
+        fallback = mock.Mock(games=[source_game()], source="espn")
+        existing = [
+            {
+                "id": "uuid",
+                "external_id": "0022600001",
+                "start_time_utc": "2026-12-23T23:00:00+00:00",
+                "away_team_external_id": 1610612737,
+                "home_team_external_id": 1610612738,
+            }
+        ]
+        with mock.patch(
+            "ingest_games.fetch_stats_schedule",
+            side_effect=ScheduleSourceError("Read timed out"),
+        ):
+            with mock.patch(
+                "ingest_games.fetch_cdn_schedule",
+                side_effect=ScheduleSourceError("403 Forbidden"),
+            ):
+                with mock.patch(
+                    "ingest_games.fetch_espn_schedule",
+                    return_value=fallback,
+                ) as espn:
+                    fetched = source_games("2026-27", existing)
+        espn.assert_called_once_with("2026-27", existing)
+        self.assertEqual(fetched.source, "espn")
+
+    def test_source_games_raises_when_all_sources_fail(self) -> None:
         with mock.patch(
             "ingest_games.fetch_stats_schedule",
             side_effect=ScheduleSourceError("Read timed out"),
@@ -238,8 +350,12 @@ class IngestGamesTests(unittest.TestCase):
                 "ingest_games.fetch_cdn_schedule",
                 side_effect=ScheduleSourceError("CDN caído"),
             ):
-                with self.assertRaises(ScheduleSourceError):
-                    source_games("2026-27")
+                with mock.patch(
+                    "ingest_games.fetch_espn_schedule",
+                    side_effect=ScheduleSourceError("ESPN caído"),
+                ):
+                    with self.assertRaises(ScheduleSourceError):
+                        source_games("2026-27")
 
     def test_cdn_schedule_uses_validated_payload(self) -> None:
         response = mock.Mock()
@@ -258,6 +374,346 @@ class IngestGamesTests(unittest.TestCase):
         self.assertFalse(kwargs["allow_redirects"])
         self.assertNotIn("Host", kwargs["headers"])
         self.assertEqual(kwargs["timeout"], (15.0, 30.0))
+
+
+class EspnSourceTests(unittest.TestCase):
+    def test_espn_team_abbreviation_maps_espn_codes(self) -> None:
+        self.assertEqual(espn_team_abbreviation("GS"), "GSW")
+        self.assertEqual(espn_team_abbreviation("NY"), "NYK")
+        self.assertEqual(espn_team_abbreviation("SA"), "SAS")
+        self.assertEqual(espn_team_abbreviation("NO"), "NOP")
+        self.assertEqual(espn_team_abbreviation("UTAH"), "UTA")
+        self.assertEqual(espn_team_abbreviation("PHX"), "PHX")
+        self.assertEqual(espn_team_abbreviation("atl"), "ATL")
+
+    def test_nba_team_ids_cover_all_thirty_franchises(self) -> None:
+        self.assertEqual(len(NBA_TEAM_IDS), 30)
+        self.assertEqual(len(set(NBA_TEAM_IDS.values())), 30)
+        self.assertEqual(NBA_TEAM_IDS["ATL"], 1610612737)
+        self.assertEqual(NBA_TEAM_IDS["WAS"], 1610612764)
+
+    def test_espn_event_status_maps_states(self) -> None:
+        self.assertEqual(
+            espn_event_status(espn_event(status_name="STATUS_SCHEDULED", state="pre", completed=False)),
+            "scheduled",
+        )
+        self.assertEqual(
+            espn_event_status(espn_event(status_name="STATUS_IN_PROGRESS", state="in", completed=False)),
+            "in_progress",
+        )
+        self.assertEqual(
+            espn_event_status(espn_event(status_name="STATUS_FINAL", state="post", completed=True)),
+            "finished",
+        )
+        self.assertEqual(
+            espn_event_status(espn_event(status_name="STATUS_POSTPONED", state="post", completed=False)),
+            "postponed",
+        )
+        self.assertEqual(
+            espn_event_status(espn_event(status_name="STATUS_CANCELED", state="post", completed=False)),
+            "cancelled",
+        )
+
+    def test_espn_postponed_event_is_validated_as_postponed(self) -> None:
+        event = espn_event(
+            status_name="STATUS_POSTPONED",
+            state="post",
+            completed=False,
+        )
+        converted = _espn_event_to_source_game(event)
+        row, error = validate_game(
+            converted,
+            "2026-27",
+            {
+                NBA_TEAM_IDS["SAS"]: "away-uuid",
+                NBA_TEAM_IDS["NYK"]: "home-uuid",
+            },
+            "2026-12-25T20:00:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert row is not None
+        self.assertEqual(row["status"], "postponed")
+        self.assertIsNone(row["away_score"])
+        self.assertIsNone(row["home_score"])
+
+    def test_espn_in_progress_event_keeps_partial_score(self) -> None:
+        event = espn_event(
+            date="2026-12-25T19:30Z",
+            status_name="STATUS_IN_PROGRESS",
+            state="in",
+            completed=False,
+            home=("BOS", "27"),
+            away=("MIA", "18"),
+        )
+        converted = _espn_event_to_source_game(event)
+        row, error = validate_game(
+            converted,
+            "2026-27",
+            {
+                NBA_TEAM_IDS["MIA"]: "away-uuid",
+                NBA_TEAM_IDS["BOS"]: "home-uuid",
+            },
+            "2026-12-25T20:00:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert row is not None
+        self.assertEqual(row["status"], "in_progress")
+        self.assertEqual((row["away_score"], row["home_score"]), (18, 27))
+
+    def test_espn_in_progress_without_score_is_treated_as_scheduled(self) -> None:
+        event = espn_event(
+            date="2026-12-25T19:30Z",
+            status_name="STATUS_IN_PROGRESS",
+            state="in",
+            completed=False,
+            home=("BOS", "0"),
+            away=("MIA", "0"),
+        )
+        # ESPN a veces omite el marcador al arrancar el partido.
+        del event["competitions"][0]["competitors"][0]["score"]
+        del event["competitions"][0]["competitors"][1]["score"]
+        converted = _espn_event_to_source_game(event)
+        self.assertEqual(converted["gameStatus"], 1)
+        self.assertEqual(converted["gameStatusText"], "scheduled")
+
+    def test_espn_event_status_rejects_unknown_state(self) -> None:
+        with self.assertRaises(ValueError):
+            espn_event_status(espn_event(status_name="STATUS_WEIRD", state="weird", completed=False))
+
+    def test_espn_event_converts_to_validated_nba_game(self) -> None:
+        converted = _espn_event_to_source_game(espn_event())
+        self.assertEqual(converted["gameId"], "401909097")
+        self.assertEqual(converted["gameStatus"], 3)
+        self.assertEqual(converted["awayTeam"]["teamId"], NBA_TEAM_IDS["SAS"])
+        self.assertEqual(converted["homeTeam"]["teamId"], NBA_TEAM_IDS["NYK"])
+
+        row, error = validate_game(
+            converted,
+            "2026-27",
+            {
+                NBA_TEAM_IDS["SAS"]: "away-uuid",
+                NBA_TEAM_IDS["NYK"]: "home-uuid",
+            },
+            "2026-12-25T20:00:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert row is not None
+        self.assertEqual(row["status"], "finished")
+        self.assertEqual((row["away_score"], row["home_score"]), (81, 80))
+        self.assertEqual(row["start_time_utc"], "2026-12-25T17:00:00+00:00")
+
+    def test_espn_scheduled_game_has_no_scores(self) -> None:
+        event = espn_event(
+            status_name="STATUS_SCHEDULED",
+            state="pre",
+            completed=False,
+            home=("NY", "0"),
+            away=("SA", "0"),
+        )
+        converted = _espn_event_to_source_game(event)
+        row, error = validate_game(
+            converted,
+            "2026-27",
+            {
+                NBA_TEAM_IDS["SAS"]: "away-uuid",
+                NBA_TEAM_IDS["NYK"]: "home-uuid",
+            },
+            "2026-12-25T20:00:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert row is not None
+        self.assertEqual(row["status"], "scheduled")
+        self.assertIsNone(row["away_score"])
+        self.assertIsNone(row["home_score"])
+
+    def test_espn_non_nba_opponent_is_skipped_not_error(self) -> None:
+        # London Lions (NBA Global Games): abreviatura LON -> teamId 0.
+        event = espn_event(
+            event_id="401914130",
+            home=("POR", "110"),
+            away=("LON", "90"),
+        )
+        converted = _espn_event_to_source_game(event)
+        rows, errors, _, skipped = build_game_rows(
+            [converted],
+            "2026-27",
+            {NBA_TEAM_IDS["POR"]: "por-uuid"},
+            "2026-12-25T20:00:00+00:00",
+        )
+        self.assertEqual(rows, [])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("NON_NBA_TEAM", skipped[0])
+
+    def test_fallback_external_id_is_prefixed_and_stable(self) -> None:
+        converted = _espn_event_to_source_game(espn_event())
+        first = _with_fallback_external_id(converted)
+        second = _with_fallback_external_id(converted)
+        self.assertEqual(first["gameId"], "ESPN-401909097")
+        self.assertEqual(second["gameId"], "ESPN-401909097")
+        # No ids numéricos de NBA -> no colisiona con los existentes.
+        self.assertFalse(first["gameId"].isdigit())
+
+    def test_existing_game_id_is_reused_on_exact_time(self) -> None:
+        existing = [
+            {
+                "id": "uuid-existing",
+                "external_id": "0022600010",
+                "start_time_utc": "2026-12-25T17:00:00+00:00",
+                "away_team_external_id": NBA_TEAM_IDS["SAS"],
+                "home_team_external_id": NBA_TEAM_IDS["NYK"],
+            }
+        ]
+        source = [_espn_event_to_source_game(espn_event())]
+        adapted = _apply_existing_game_ids(source, existing)
+        self.assertEqual(len(adapted), 1)
+        self.assertEqual(adapted[0]["gameId"], "0022600010")
+
+    def test_existing_game_id_is_reused_with_delayed_tipoff(self) -> None:
+        existing = [
+            {
+                "id": "uuid-existing",
+                "external_id": "0022600380",
+                "start_time_utc": "2026-12-17T02:30:00+00:00",
+                "away_team_external_id": NBA_TEAM_IDS["LAL"],
+                "home_team_external_id": NBA_TEAM_IDS["MIN"],
+            }
+        ]
+        # ESPN publicó el salto inicial 17 minutos más tarde que stats.nba.com.
+        event = espn_event(
+            event_id="401910129",
+            date="2026-12-17T02:47Z",
+            home=("MIN", "118"),
+            away=("LAL", "121"),
+        )
+        source = [_espn_event_to_source_game(event)]
+        adapted = _apply_existing_game_ids(source, existing)
+        self.assertEqual(adapted[0]["gameId"], "0022600380")
+
+    def test_new_game_keeps_espn_id_without_duplicating(self) -> None:
+        existing = [
+            {
+                "id": "uuid-existing",
+                "external_id": "0022600011",
+                "start_time_utc": "2026-12-25T19:30:00+00:00",
+                "away_team_external_id": NBA_TEAM_IDS["MIA"],
+                "home_team_external_id": NBA_TEAM_IDS["BOS"],
+            }
+        ]
+        source = [_espn_event_to_source_game(espn_event())]
+        adapted = _apply_existing_game_ids(source, existing)
+        self.assertEqual(adapted[0]["gameId"], "ESPN-401909097")
+        # El partido existente no se reutiliza para un choque distinto.
+        self.assertNotEqual(adapted[0]["gameId"], "0022600011")
+
+    def test_existing_ids_are_not_reused_twice(self) -> None:
+        existing = [
+            {
+                "id": "uuid-existing",
+                "external_id": "0022600010",
+                "start_time_utc": "2026-12-25T17:00:00+00:00",
+                "away_team_external_id": NBA_TEAM_IDS["SAS"],
+                "home_team_external_id": NBA_TEAM_IDS["NYK"],
+            }
+        ]
+        source = [
+            _espn_event_to_source_game(espn_event(event_id="1")),
+            _espn_event_to_source_game(espn_event(event_id="2")),
+        ]
+        adapted = _apply_existing_game_ids(source, existing)
+        ids = [game["gameId"] for game in adapted]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids[0], "0022600010")
+        self.assertEqual(ids[1], "ESPN-2")
+
+    def test_extract_espn_events_raises_without_events(self) -> None:
+        with self.assertRaises(ScheduleSourceError):
+            _extract_espn_events({}, "test")
+        events = _extract_espn_events({"events": [espn_event(), "basura"]}, "test")
+        self.assertEqual(len(events), 1)
+
+    def test_extract_espn_season_days_uses_eastern_days(self) -> None:
+        days = _extract_espn_season_days(
+            espn_scoreboard_payload(
+                calendar=["2026-10-03T07:00Z", "2026-12-25T08:00Z"],
+            )
+        )
+        self.assertEqual(days, ["20261003", "20261225"])
+        with self.assertRaises(ScheduleSourceError):
+            _extract_espn_season_days({"leagues": [{}]})
+
+    def test_fetch_espn_schedule_uses_payload_and_validates(self) -> None:
+        payload = espn_scoreboard_payload(
+            events=[espn_event()],
+            calendar=["2026-12-25T08:00Z"],
+        )
+        with mock.patch(
+            "ingest_games._fetch_espn_payload",
+            return_value=payload,
+        ) as fetch_payload:
+            fetched = fetch_espn_schedule("2026-27")
+        fetch_payload.assert_any_call("20261115")
+        self.assertEqual(fetched.source, "espn")
+        self.assertEqual(len(fetched.games), 1)
+        self.assertEqual(fetched.games[0]["gameId"], "ESPN-401909097")
+
+    def test_fetch_espn_schedule_uses_existing_ids(self) -> None:
+        payload = espn_scoreboard_payload(
+            events=[espn_event()],
+            calendar=["2026-12-25T08:00Z"],
+        )
+        existing = [
+            {
+                "id": "uuid-existing",
+                "external_id": "0022600010",
+                "start_time_utc": "2026-12-25T17:00:00+00:00",
+                "away_team_external_id": NBA_TEAM_IDS["SAS"],
+                "home_team_external_id": NBA_TEAM_IDS["NYK"],
+            }
+        ]
+        with mock.patch(
+            "ingest_games._fetch_espn_payload",
+            return_value=payload,
+        ):
+            fetched = fetch_espn_schedule("2026-27", existing)
+        self.assertEqual(fetched.games[0]["gameId"], "0022600010")
+
+    def test_fetch_espn_schedule_rejects_other_season(self) -> None:
+        payload = espn_scoreboard_payload(season_name="2025-26")
+        with mock.patch(
+            "ingest_games._fetch_espn_payload",
+            return_value=payload,
+        ):
+            with self.assertRaises(ScheduleSourceError):
+                fetch_espn_schedule("2026-27")
+
+    def test_fetch_espn_schedule_fails_when_a_day_cannot_be_downloaded(self) -> None:
+        probe = espn_scoreboard_payload(
+            events=[espn_event()],
+            calendar=["2026-10-03T07:00Z", "2026-12-25T08:00Z"],
+        )
+
+        def fake_fetch(day: str) -> dict:
+            if day == "20261225":
+                raise ScheduleSourceError("HTTP 503")
+            return probe
+
+        with mock.patch("ingest_games._fetch_espn_payload", side_effect=fake_fetch):
+            with self.assertRaises(ScheduleSourceError) as context:
+                fetch_espn_schedule("2026-27")
+        self.assertIn("20261225", str(context.exception))
+
+    def test_fetch_espn_schedule_raises_without_events(self) -> None:
+        payload = espn_scoreboard_payload(
+            events=[],
+            calendar=["2026-12-25T08:00Z"],
+        )
+        with mock.patch(
+            "ingest_games._fetch_espn_payload",
+            return_value=payload,
+        ):
+            with self.assertRaises(ScheduleSourceError):
+                fetch_espn_schedule("2026-27")
 
 
 if __name__ == "__main__":
