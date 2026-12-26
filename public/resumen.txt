@@ -1,129 +1,126 @@
 BET NBA Analytics - Resumen para Claude
-Generado (UTC): 2026-12-26T00:58:49.072585+00:00
+Generado (UTC): 2026-12-26T02:35:01.578433+00:00
 Jornada: 2026-12-25 (America/New_York)
-Estado: ok · Partidos: 5 · Jugadores: 530 · Lesiones: 113
+Estado: ok · Partidos: 5 · Jugadores: 530 · Lesiones: 110
 
 PARTIDOS (hora UTC)
 - 0022600010 | SAS @ NYK | 2026-12-25T17:00:00+00:00 | finished | Spread n/d | Total n/d | ML n/d | B2B SAS=no NYK=no
 - 0022600011 | MIA @ BOS | 2026-12-25T19:30:00+00:00 | finished | Spread n/d | Total n/d | ML n/d | B2B MIA=no BOS=no
 - 0022600012 | PHI @ LAL | 2026-12-25T22:00:00+00:00 | finished | Spread n/d | Total n/d | ML n/d | B2B PHI=no LAL=no
-- 0022600013 | OKC @ MIN | 2026-12-26T01:00:00+00:00 | scheduled | Spread MIN -4.5 | Total 223.5 | ML OKC 145 / MIN -173 | B2B OKC=no MIN=no
-- 0022600014 | DEN @ GSW | 2026-12-26T03:30:00+00:00 | scheduled | Spread DEN -4.5 | Total 235.5 | ML DEN -185 / GSW 155 | B2B DEN=no GSW=no
+- 0022600013 | OKC @ MIN | 2026-12-26T01:00:00+00:00 | in_progress | Spread n/d | Total n/d | ML n/d | B2B OKC=no MIN=no
+- 0022600014 | DEN @ GSW | 2026-12-26T03:30:00+00:00 | scheduled | Spread DEN -3.5 | Total 236.5 | ML DEN -161 / GSW 135 | B2B DEN=no GSW=no
 
 LESIONES / DISPONIBILIDAD (último reporte por jugador)
-- Aaron Wiggins (ATL) | baja (out) | Wiggins has been diagnosed with left Achilles tendinitis and will be re-evaluated in 10-14 days, Brad Rowland of the Locked On Podcast Network reports. | 2026-12-26T00:58:41+00:00
-- Asa Newell (ATL) | baja (out) | Newell underwent surgery Tuesday for a plantar plate tear in his left great toe, and he will be re-evaluated in approximately four months, Brad Rowland of the Locked On Podcast Network reports. | 2026-12-26T00:58:41+00:00
-- CJ McCollum (ATL) | baja (out) | The Hawks announced Tuesday that McCollum (calf) has progressed to basketball activities and will be re-evaluated in approximately 10-to-14 days. | 2026-12-26T00:58:41+00:00
-- Henri Veesaar (ATL) | baja (out) | Veesaar was diagnosed with a torn right ACL and is expected to miss the 2026-27 season, the Hawks announced Monday. | 2026-12-26T00:58:41+00:00
-- Jalen Johnson (ATL) | baja (out) | Johnson will be re-evaluated in approximately 10-14 days due to a sprained left ankle, Kevin Chouinard of the Hawks' official site reports. | 2026-12-26T00:58:41+00:00
-- Mouhamed Gueye (ATL) | baja (out) | Atlanta recalled Gueye (foot) from the G League's College Park Skyhawks on Tuesday. | 2026-12-26T00:58:41+00:00
-- Nolan Traore (BKN) | baja (out) | Traore will be re-evaluated in approximately 8-10 weeks due to a right hamstring strain, Michael Scotto of HoopsHype.com reports. | 2026-12-26T00:58:41+00:00
-- Amari Williams (BOS) | baja (out) | Williams (teeth) is out for Friday's game against the Heat, Bobby Krivitsky of Forbes.com reports. | 2026-12-26T00:58:41+00:00
-- Coby White (CHA) | baja (out) | White (groin) has been ruled out for Saturday's game against the Hawks. | 2026-12-26T00:58:41+00:00
-- Grayson Allen (CHA) | día a día | Allen (knee) is listed as questionable for Saturday's game against the Hawks. | 2026-12-26T00:58:41+00:00
-- Kon Knueppel (CHA) | baja (out) | Knueppel (hamstring) is listed as out for Monday's game against the 76ers. | 2026-12-26T00:58:41+00:00
-- Moussa Diabaté (CHA) | baja (out) | Diabate (concussion) has been ruled out for Saturday's game against the Hawks. | 2026-12-26T00:58:41+00:00
-- Caleb Wilson (CHI) | baja (out) | Wilson (hand) is listed as questionable for Saturday's game against Detroit. | 2026-12-26T00:58:41+00:00
-- Jalen Smith (CHI) | baja (out) | Smith (calf) has been ruled out for Saturday's game against the Pistons. | 2026-12-26T00:58:41+00:00
-- Noa Essengue (CHI) | día a día | Essengue (hip) is questionable for Saturday's game against the Pistons. | 2026-12-26T00:58:41+00:00
-- Patrick Williams (CHI) | día a día | Williams (hamstring) is listed as questionable for Saturday's game against Detroit. | 2026-12-26T00:58:41+00:00
-- Jaylon Tyson (CLE) | baja (out) | Tyson is expected to miss at least the next 7-10 days while continuing treatment and rehabilitation of his right ankle. | 2026-12-26T00:58:41+00:00
-- Nae'Qwan Tomlin (CLE) | baja (out) | Tomlin (back) has been ruled out for Tuesday's game against the Spurs. | 2026-12-26T00:58:41+00:00
-- Dereck Lively II (DAL) | baja (out) | Lively (foot) has been cleared for full-contact practices and scrimmages. | 2026-12-26T00:58:41+00:00
-- Jett Howard (DAL) | baja (out) | Howard (knee) has been ruled out for Wednesday's game against the Kings. | 2026-12-26T00:58:41+00:00
-- Kyrie Irving (DAL) | baja (out) | Irving (knee) has been ruled out for Saturday's game against the Suns. | 2026-12-26T00:58:41+00:00
-- Naji Marshall (DAL) | día a día | Marshall (shoulder) is questionable for Saturday's game against the Suns. | 2026-12-26T00:58:41+00:00
-- P.J. Washington (DAL) | baja (out) | Washington (finger) will miss at least one week, Mike Curtis of The Dallas Morning News reports. | 2026-12-26T00:58:41+00:00
-- Tarik Biberović (DAL) | baja (out) | Biberovic (heel) is questionable for Saturday's game against Phoenix. | 2026-12-26T00:58:41+00:00
-- Tobi Lawal (DAL) | día a día | Lawal (ankle) is questionable for Saturday's game against the Suns. | 2026-12-26T00:58:41+00:00
-- DeMar DeRozan (DEN) | baja (out) | DeRozan will be away from the Nuggets while both sides work through a potential separation, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Rui Hachimura (DEN) | baja (out) | Hachimura (illness) has been ruled out for Friday's game against the Warriors. | 2026-12-26T00:58:41+00:00
-- Spencer Jones (DEN) | baja (out) | Jones (thumb) has been ruled out for Friday's game against Golden State. | 2026-12-26T00:58:41+00:00
-- Trevon Brazile (DEN) | baja (out) | Brazile (thumb) has been ruled out for Friday's game against Golden State. | 2026-12-26T00:58:41+00:00
-- Cade Cunningham (DET) | baja (out) | Cunningham (knee) will miss at least two more weeks, per Shams Charania of ESPN. | 2026-12-26T00:58:41+00:00
-- Jalen Duren (DET) | baja (out) | Duren (hamstring) has been ruled out for Saturday's game against the Bulls | 2026-12-26T00:58:41+00:00
-- Taurean Prince (DET) | baja (out) | Prince underwent arthroscopic right knee surgery Nov. 18 and will be re-evaluated in four weeks, Eric Vincent of ClutchPoints.com reports. | 2026-12-26T00:58:41+00:00
-- De'Anthony Melton (GSW) | baja (out) | Melton (knee) has been ruled out for Friday's game against Denver. | 2026-12-26T00:58:41+00:00
-- Draymond Green (GSW) | baja (out) | Green (abdomen) is probable for Friday's game against the Nuggets. | 2026-12-26T00:58:41+00:00
-- Jimmy Butler III (GSW) | baja (out) | Butler (knee) has been gradually increasing the intensity of his on-court workouts and could be cleared for certain periods of team practice within the next few weeks. | 2026-12-26T00:58:41+00:00
-- Kristaps Porziņģis (GSW) | baja (out) | Porzingis announced on his social media that he's stepping away from basketball. | 2026-12-26T00:58:41+00:00
-- Moses Moody (GSW) | baja (out) | Moody (knee) participated in parts of Wednesday's practice and will continue to increase his on-court workload during practice in the coming weeks. | 2026-12-26T00:58:41+00:00
-- Stephen Curry (GSW) | día a día | Curry (elbow) is questionable for Friday's game against Denver. | 2026-12-26T00:58:41+00:00
-- Jabari Smith Jr. (HOU) | baja (out) | Smith (ankle) has been ruled out for Wednesday's game against the 76ers, Varun Shankar of the Houston Chronicle reports. | 2026-12-26T00:58:41+00:00
-- Ben Sheppard (IND) | baja (out) | Head coach Rick Carlise confirmed Sheppard will miss "months" after undergoing surgery to repair a torn meniscus in his left knee, Tony East of Forbes.com reports. | 2026-12-26T00:58:41+00:00
-- Braden Smith (IND) | día a día | Smith (illness) is listed as questionable for Wednesday's game against the Suns. | 2026-12-26T00:58:41+00:00
-- Quenton Jackson (IND) | baja (out) | Jackson (foot) is expected to miss 10-to-12 weeks, per Dustin Dopirak of The Indianapolis Star. | 2026-12-26T00:58:41+00:00
-- Tyrese Haliburton (IND) | baja (out) | Haliburton (hamstring) will be re-evaluated in approximately three weeks, Tony East of Forbes.com reports. | 2026-12-26T00:58:41+00:00
-- Bradley Beal (LAC) | baja (out) | Beal (knee) will not be ready for the start of the regular season, NBA writer Justin Russo reports. | 2026-12-26T00:58:41+00:00
-- Darius Garland (LAC) | día a día | Garland (ankle) appeared to tweak his ankle during Wednesday's 114-109 win over the Warriors, Farbod Esnaashari of SI.com reports. | 2026-12-26T00:58:41+00:00
-- Isaiah Jackson (LAC) | día a día | Jackson (illness) has been ruled out for Wednesday's game against the Warriors, NBA writer Justin Russo reports. | 2026-12-26T00:58:41+00:00
-- Jordan Miller (LAC) | baja (out) | Miller underwent surgery Wednesday to repair a torn left rotator cuff and will be re-evaluated in six months, per Law Murray of The Athletic. | 2026-12-26T00:58:41+00:00
-- Keaton Wagler (LAC) | día a día | Head coach Tyronn Lue said that Wagler is day-to-day due to groin soreness, Tomer Azarly of ClutchPoints.com reports. | 2026-12-26T00:58:41+00:00
-- Luka Dončić (LAL) | baja (out) | Doncic (quadriceps) has been ruled out for Friday's game against the 76ers. | 2026-12-26T00:58:41+00:00
-- GG Jackson (MEM) | baja (out) | Jackson underwent a procedure Wednesday to repair a broken fifth metatarsal in his left foot. He is expected to recover fully and will be re-evaluated in approximately three months. | 2026-12-26T00:58:41+00:00
-- Karim López (MEM) | baja (out) | Lopez (hamstring) has been ruled out for Monday's game at New Orleans. | 2026-12-26T00:58:41+00:00
-- Lawson Lovering (MEM) | día a día | Lovering will come off the bench in Tuesday's tilt with the 76ers. | 2026-12-26T00:58:41+00:00
-- Quinten Post (MEM) | baja (out) | Post (ankle) has been ruled out for Wednesday's game against the Raptors. | 2026-12-26T00:58:41+00:00
-- Richie Saunders (MEM) | baja (out) | Saunders signed a two-way contract with the Grizzlies on Saturday, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Ty Jerome (MEM) | baja (out) | Jerome will miss at least three weeks due to a moderate right hamstring strain, NBA reporter Marc Stein reports. | 2026-12-26T00:58:41+00:00
-- Caris LeVert (MIL) | baja (out) | LeVert (knee) has been ruled out for Wednesday's game against Minnesota. | 2026-12-26T00:58:41+00:00
-- Jaime Jaquez Jr. (MIL) | baja (out) | Jaquez (ankle) is out for Wednesday's game against Minnesota. | 2026-12-26T00:58:41+00:00
-- Myles Turner (MIL) | baja (out) | The Bucks announced Monday that Turner sustained a sprained right MCL sprain according to Marc J. Spears of ESPN.com during Saturday's 119-111 win over Oklahoma City. An MRI confirmed the injury, and Turner will undergo treatment before being re-evaluated in six weeks. | 2026-12-26T00:58:41+00:00
-- Nate Ament (MIL) | baja (out) | Ament (back) has been ruled out for Wednesday's meeting with Minnesota, Cameron Ezeir of CBS 58 News reports. | 2026-12-26T00:58:41+00:00
-- Tyler Herro (MIL) | baja (out) | Herro (lumbar spine spasm) is out for Wednesday's game against the Timberwolves. | 2026-12-26T00:58:41+00:00
-- Anthony Edwards (MIN) | baja (out) | Edwards (knee) is aiming for a mid-to-late January return, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Bones Hyland (MIN) | baja (out) | Hyland (right ankle sprain) is out for Friday's game against the Thunder. | 2026-12-26T00:58:41+00:00
-- Joan Beringer (MIN) | baja (out) | Beringer (knee) has been ruled out for Friday's game against Oklahoma City. | 2026-12-26T00:58:41+00:00
-- Jonathan Kuminga (MIN) | baja (out) | Kuminga (foot/heel) has been ruled out for Friday's game against the Thunder. | 2026-12-26T00:58:41+00:00
-- Terrence Shannon Jr (MIN) | baja (out) | Shannon (wrist) has been ruled out for Friday's game against Oklahoma City. | 2026-12-26T00:58:41+00:00
-- Bennedict Mathurin (NOP) | baja (out) | Mathurin (foot) is questionable for Saturday's game against the Nets. | 2026-12-26T00:58:41+00:00
-- Karlo Matković (NOP) | baja (out) | Matkovic (Achilles) is listed as questionable for Saturday's game against Brooklyn. | 2026-12-26T00:58:41+00:00
-- Landry Shamet (NYK) | baja (out) | Shamet (calf) won't play Friday against the Spurs. | 2026-12-26T00:58:41+00:00
-- Miles McBride (NYK) | baja (out) | McBride (groin) won't play in Friday's game against the Spurs. | 2026-12-26T00:58:41+00:00
-- Mohamed Diawara (NYK) | baja (out) | Diawara (calf) will miss at least one week, Kristian Winfield of the New York Daily News reports. | 2026-12-26T00:58:41+00:00
-- Ajay Mitchell (OKC) | baja (out) | The Thunder announced that Mitchell suffered a torn ACL and MCL in his left knee and will miss the remainder of the season, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Cason Wallace (OKC) | baja (out) | Wallace underwent surgery Friday to repair a torn labrum in his left shoulder and will be re-evaluated before the end of the regular season, Clemente Almanza of USA Today reports. | 2026-12-26T00:58:41+00:00
-- Chet Holmgren (OKC) | baja (out) | Holmgren underwent a biological treatment Friday to address a small patellar tendon tear and will miss at least 8-10 weeks, Nick Crain of Slam reports. | 2026-12-26T00:58:41+00:00
-- Jalen Williams (OKC) | baja (out) | Williams (ankle) has been ruled out for Monday's game against the Pacers, according to the NBA's official injury report. | 2026-12-26T00:58:41+00:00
-- Jaylin Williams (OKC) | baja (out) | Williams (illness) is out for Friday's game against the Timberwolves, per Clemente Almanza of USA Today. | 2026-12-26T00:58:41+00:00
-- Thomas Sorber (OKC) | baja (out) | Sorber underwent an arthroscopic knee procedure Tuesday to address inflammation at the patellofemoral joint in his right knee, and he's expected to return to on-court activities in 6-8 weeks, Steve McGehee of News 9 Oklahoma City reports. | 2026-12-26T00:58:41+00:00
-- Franz Wagner (ORL) | baja (out) | Wagner (ankle) is progressing well in his recovery and is expected to be back on the court some time next week, Philip Rossman-Reich of OrlandoMagicDaily.com reports. | 2026-12-26T00:58:41+00:00
-- Goga Bitadze (ORL) | baja (out) | Bitadze was diagnosed with a ruptured left pectoral tendon and will miss the remainder of the 2026-27 campaign, Jason Beede of the Orlando Sentinel reports. | 2026-12-26T00:58:41+00:00
-- Izaiyah Nelson (ORL) | baja (out) | Nelson recently underwent a second surgery on his left ankle and is without a timetable for a return, Jason Beede of the Orlando Sentinel reports. | 2026-12-26T00:58:41+00:00
-- Jase Richardson (ORL) | día a día | Richardson (concussion) is questionable for Saturday's game against the Raptors. | 2026-12-26T00:58:41+00:00
-- Jonathan Isaac (ORL) | baja (out) | Isaac (knee) won't play Wednesday versus the Cavs. | 2026-12-26T00:58:41+00:00
-- Noah Penda (ORL) | baja (out) | Penda (hamstring) has been ruled out for Wednesday's game against Cleveland. | 2026-12-26T00:58:41+00:00
-- Paolo Banchero (ORL) | baja (out) | Banchero (ankle) has been ruled out for Monday's game against the Kings. | 2026-12-26T00:58:41+00:00
-- Ariel Hukporti (PHI) | baja (out) | Hukporti has sustained a season-ending ruptured right Achilles tendon, per Shams Charania of ESPN. | 2026-12-26T00:58:41+00:00
-- Joel Embiid (PHI) | baja (out) | Embiid (ankle) has been ruled out for Friday's game against the Lakers, per the official NBA injury report. | 2026-12-26T00:58:41+00:00
-- Collin Gillespie (PHX) | baja (out) | Gillespie (ankle) is questionable for Saturday's game against the Mavericks. | 2026-12-26T00:58:41+00:00
-- Dillon Brooks (PHX) | baja (out) | Brooks remains week-to-week in his recovery from a left knee strain, Hayden Cilley of ClutchPoints.com reports. | 2026-12-26T00:58:41+00:00
-- Koa Peat (PHX) | baja (out) | Peat (ankle) remains week-to-week in his recover from a left ankle boney edema, Hayden Cilley of ClutchPoints.com reports. | 2026-12-26T00:58:41+00:00
-- Mark Williams (PHX) | baja (out) | Williams underwent surgery Thursday to repair a torn labrum in his left shoulder and will miss an extended period of time, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Damian Lillard (POR) | baja (out) | Lillard (calf) is under review by the NBA's fitness-to-play panel over the possibility of a new blood clot in the same calf he dealt with in 2025 and is awaiting clearance, per Shams Charania of ESPN. | 2026-12-26T00:58:41+00:00
-- Shaedon Sharpe (POR) | baja (out) | Sharpe suffered a torn meniscus in his knee and is expected to miss six months, per Shams Charania of ESPN. | 2026-12-26T00:58:41+00:00
-- Vít Krejčí (POR) | baja (out) | Krejci underwent surgery on his fractured left ankle Wednesday and will be re-evaluated in eight weeks, Brett Siegel of ClutchPoints.com reports. | 2026-12-26T00:58:41+00:00
-- Ben Simmons (SAC) | baja (out) | Simmons underwent successful surgery Tuesday to repair a torn right Achilles tendon, James Ham of ESPN 1320 Sacramento reports. | 2026-12-26T00:58:41+00:00
-- Keegan Murray (SAC) | baja (out) | Murray will miss at least one more week as he continues to recover from a left ankle injury, Sean Cunningham of Fox 40 Sacramento reports. | 2026-12-26T00:58:41+00:00
-- Leaky Black (SAC) | baja (out) | Black (ankle) is listed as out for Wednesday's game against Dallas. | 2026-12-26T00:58:41+00:00
-- De'Aaron Fox (SAS) | baja (out) | Fox is expected to miss several weeks due to a right hamstring strain, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Jayden Quaintance (SAS) | baja (out) | Quaintance (knee) has been ruled out for Tuesday's game against the Cavaliers, Matt Guzman of SI.com reports. | 2026-12-26T00:58:41+00:00
-- Keldon Johnson (SAS) | baja (out) | Johnson will miss at least a few weeks due to a right hamstring strain, Shams Charania of ESPN reports. | 2026-12-26T00:58:41+00:00
-- Maliq Brown (SAS) | día a día | Brown (back) scored eight points (3-3 FG, 2-2 3Pt) and added a rebound across 10 minutes off the bench in Saturday's 102-98 preseason loss to the Suns. | 2026-12-26T00:58:41+00:00
-- Jakob Poeltl (TOR) | baja (out) | Poeltl (oblique) is questionable for Saturday's game against Orlando. | 2026-12-26T00:58:41+00:00
-- Jamison Battle (TOR) | día a día | Battle (ankle) is considered questionable for Saturday's game against the Magic. | 2026-12-26T00:58:41+00:00
-- Kawhi Leonard (TOR) | baja (out) | Leonard (knee) will be sidelined until at least the All-Star break after undergoing arthroscopic surgery to address swelling, NBA reporter Marc Stein reports. | 2026-12-26T00:58:41+00:00
-- Scottie Barnes (TOR) | baja (out) | Head coach Darko Rajakovic said Sunday that Barnes will miss at least one more week due to a right knee hyperextension, though he avoided structural damage, per NBA reporter Marc Stein. | 2026-12-26T00:58:41+00:00
-- Trayce Jackson-Davis (TOR) | baja (out) | Jackson-Davis (ankle) has been ruled out for Tuesday's game at Washington, Blake Murphy of Sportsnet.ca reports. | 2026-12-26T00:58:41+00:00
-- Darryn Peterson (UTA) | baja (out) | Peterson is expected to miss one to two weeks with a strained groin, Tim MacMahon of ESPN.com reports. | 2026-12-26T00:58:41+00:00
-- Josh Green (UTA) | baja (out) | Green (ankle) was spotted participating in shooting drills during Tuesday's practice, per Shreyas Laddha of The Salt Lake Tribune. | 2026-12-26T00:58:41+00:00
-- Jusuf Nurkić (UTA) | día a día | Nurkic is questionable for Saturday's game against the Pacers due to a right foot injury. | 2026-12-26T00:58:41+00:00
-- Lauri Markkanen (UTA) | día a día | Markkanen (calf) is listed as questionable for Saturday's game versus Indiana. | 2026-12-26T00:58:41+00:00
-- Anthony Davis (WAS) | día a día | Davis (back) is listed as questionable for Saturday's game against the Trail Blazers. | 2026-12-26T00:58:41+00:00
-- Jamir Watkins (WAS) | baja (out) | The Wizards announced Thursday that Watkins has undergone surgery for a torn ACL. | 2026-12-26T00:58:41+00:00
-- Justin Champagnie (WAS) | baja (out) | Champagnie (foot) is expected to miss several months, per Josh Robbins of The Athletic. | 2026-12-26T00:58:41+00:00
-- Kyshawn George (WAS) | día a día | George (groin) is questionable for Saturday's game against Portland. | 2026-12-26T00:58:41+00:00
-- Tristan Vukčević (WAS) | baja (out) | Vukcevic (hip) has been ruled out for Thursday's game at Miami. | 2026-12-26T00:58:41+00:00
+- Aaron Wiggins (ATL) | baja (out) | Wiggins has been diagnosed with left Achilles tendinitis and will be re-evaluated in 10-14 days, Brad Rowland of the Locked On Podcast Network reports. | 2026-12-26T02:34:51+00:00
+- Asa Newell (ATL) | baja (out) | Newell underwent surgery Tuesday for a plantar plate tear in his left great toe, and he will be re-evaluated in approximately four months, Brad Rowland of the Locked On Podcast Network reports. | 2026-12-26T02:34:51+00:00
+- CJ McCollum (ATL) | baja (out) | The Hawks announced Tuesday that McCollum (calf) has progressed to basketball activities and will be re-evaluated in approximately 10-to-14 days. | 2026-12-26T02:34:51+00:00
+- Henri Veesaar (ATL) | baja (out) | Veesaar was diagnosed with a torn right ACL and is expected to miss the 2026-27 season, the Hawks announced Monday. | 2026-12-26T02:34:51+00:00
+- Jalen Johnson (ATL) | baja (out) | Johnson will be re-evaluated in approximately 10-14 days due to a sprained left ankle, Kevin Chouinard of the Hawks' official site reports. | 2026-12-26T02:34:51+00:00
+- Mouhamed Gueye (ATL) | baja (out) | Atlanta recalled Gueye (foot) from the G League's College Park Skyhawks on Tuesday. | 2026-12-26T02:34:51+00:00
+- Nolan Traore (BKN) | baja (out) | Traore will be re-evaluated in approximately 8-10 weeks due to a right hamstring strain, Michael Scotto of HoopsHype.com reports. | 2026-12-26T02:34:51+00:00
+- Amari Williams (BOS) | baja (out) | Williams (teeth) is out for Friday's game against the Heat, Bobby Krivitsky of Forbes.com reports. | 2026-12-26T02:34:51+00:00
+- Coby White (CHA) | baja (out) | White (groin) has been ruled out for Saturday's game against the Hawks. | 2026-12-26T02:34:51+00:00
+- Grayson Allen (CHA) | día a día | Allen (knee) is listed as questionable for Saturday's game against the Hawks. | 2026-12-26T02:34:51+00:00
+- Kon Knueppel (CHA) | baja (out) | Knueppel (hamstring) is listed as out for Monday's game against the 76ers. | 2026-12-26T02:34:51+00:00
+- Moussa Diabaté (CHA) | baja (out) | Diabate (concussion) has been ruled out for Saturday's game against the Hawks. | 2026-12-26T02:34:51+00:00
+- Caleb Wilson (CHI) | baja (out) | Wilson (hand) is listed as questionable for Saturday's game against Detroit. | 2026-12-26T02:34:51+00:00
+- Jalen Smith (CHI) | baja (out) | Smith (calf) has been ruled out for Saturday's game against the Pistons. | 2026-12-26T02:34:51+00:00
+- Noa Essengue (CHI) | día a día | Essengue (hip) is questionable for Saturday's game against the Pistons. | 2026-12-26T02:34:51+00:00
+- Patrick Williams (CHI) | día a día | Williams (hamstring) is listed as questionable for Saturday's game against Detroit. | 2026-12-26T02:34:51+00:00
+- Jaylon Tyson (CLE) | baja (out) | Tyson is expected to miss at least the next 7-10 days while continuing treatment and rehabilitation of his right ankle. | 2026-12-26T02:34:51+00:00
+- Nae'Qwan Tomlin (CLE) | baja (out) | Tomlin (back) has been ruled out for Tuesday's game against the Spurs. | 2026-12-26T02:34:51+00:00
+- Dereck Lively II (DAL) | baja (out) | Lively (foot) has been cleared for full-contact practices and scrimmages. | 2026-12-26T02:34:51+00:00
+- Jett Howard (DAL) | baja (out) | Howard (knee) has been ruled out for Wednesday's game against the Kings. | 2026-12-26T02:34:51+00:00
+- Kyrie Irving (DAL) | baja (out) | Irving (knee) has been ruled out for Saturday's game against the Suns. | 2026-12-26T02:34:51+00:00
+- Naji Marshall (DAL) | día a día | Marshall (shoulder) is questionable for Saturday's game against the Suns. | 2026-12-26T02:34:51+00:00
+- P.J. Washington (DAL) | baja (out) | Washington (finger) will miss at least one week, Mike Curtis of The Dallas Morning News reports. | 2026-12-26T02:34:51+00:00
+- Tarik Biberović (DAL) | baja (out) | Biberovic (heel) is questionable for Saturday's game against Phoenix. | 2026-12-26T02:34:51+00:00
+- Tobi Lawal (DAL) | día a día | Lawal (ankle) is questionable for Saturday's game against the Suns. | 2026-12-26T02:34:51+00:00
+- DeMar DeRozan (DEN) | baja (out) | DeRozan will be away from the Nuggets while both sides work through a potential separation, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Rui Hachimura (DEN) | baja (out) | Hachimura (illness) has been ruled out for Friday's game against the Warriors. | 2026-12-26T02:34:51+00:00
+- Spencer Jones (DEN) | baja (out) | Jones (thumb) has been ruled out for Friday's game against Golden State. | 2026-12-26T02:34:51+00:00
+- Trevon Brazile (DEN) | baja (out) | Brazile (thumb) has been ruled out for Friday's game against Golden State. | 2026-12-26T02:34:51+00:00
+- Cade Cunningham (DET) | baja (out) | Cunningham (knee) will miss at least two more weeks, per Shams Charania of ESPN. | 2026-12-26T02:34:51+00:00
+- Jalen Duren (DET) | baja (out) | Duren (hamstring) has been ruled out for Saturday's game against the Bulls | 2026-12-26T02:34:51+00:00
+- Taurean Prince (DET) | baja (out) | Prince underwent arthroscopic right knee surgery Nov. 18 and will be re-evaluated in four weeks, Eric Vincent of ClutchPoints.com reports. | 2026-12-26T02:34:51+00:00
+- De'Anthony Melton (GSW) | baja (out) | Melton (knee) has been ruled out for Friday's game against Denver. | 2026-12-26T02:34:51+00:00
+- Jimmy Butler III (GSW) | baja (out) | Butler (knee) has been gradually increasing the intensity of his on-court workouts and could be cleared for certain periods of team practice within the next few weeks. | 2026-12-26T02:34:51+00:00
+- Kristaps Porziņģis (GSW) | baja (out) | Porzingis announced on his social media that he's stepping away from basketball. | 2026-12-26T02:34:51+00:00
+- Moses Moody (GSW) | baja (out) | Moody (knee) participated in parts of Wednesday's practice and will continue to increase his on-court workload during practice in the coming weeks. | 2026-12-26T02:34:51+00:00
+- Jabari Smith Jr. (HOU) | baja (out) | Smith (ankle) has been ruled out for Wednesday's game against the 76ers, Varun Shankar of the Houston Chronicle reports. | 2026-12-26T02:34:51+00:00
+- Ben Sheppard (IND) | baja (out) | Head coach Rick Carlise confirmed Sheppard will miss "months" after undergoing surgery to repair a torn meniscus in his left knee, Tony East of Forbes.com reports. | 2026-12-26T02:34:51+00:00
+- Braden Smith (IND) | día a día | Smith (illness) is listed as questionable for Wednesday's game against the Suns. | 2026-12-26T02:34:51+00:00
+- Quenton Jackson (IND) | baja (out) | Jackson (foot) is expected to miss 10-to-12 weeks, per Dustin Dopirak of The Indianapolis Star. | 2026-12-26T02:34:51+00:00
+- Tyrese Haliburton (IND) | baja (out) | Haliburton (hamstring) will be re-evaluated in approximately three weeks, Tony East of Forbes.com reports. | 2026-12-26T02:34:51+00:00
+- Bradley Beal (LAC) | baja (out) | Beal (knee) will not be ready for the start of the regular season, NBA writer Justin Russo reports. | 2026-12-26T02:34:51+00:00
+- Darius Garland (LAC) | baja (out) | Garland (ankle) is listed as out for Saturday's game versus Memphis. | 2026-12-26T02:34:51+00:00
+- Isaiah Jackson (LAC) | baja (out) | Jackson (illness) has been ruled out for Saturday's game against the Grizzlies. | 2026-12-26T02:34:51+00:00
+- Jordan Miller (LAC) | baja (out) | Miller underwent surgery Wednesday to repair a torn left rotator cuff and will be re-evaluated in six months, per Law Murray of The Athletic. | 2026-12-26T02:34:51+00:00
+- Luka Dončić (LAL) | baja (out) | Doncic (quadriceps) has been ruled out for Friday's game against the 76ers. | 2026-12-26T02:34:51+00:00
+- GG Jackson (MEM) | baja (out) | Jackson underwent a procedure Wednesday to repair a broken fifth metatarsal in his left foot. He is expected to recover fully and will be re-evaluated in approximately three months. | 2026-12-26T02:34:51+00:00
+- Karim López (MEM) | baja (out) | Lopez (hamstring) has been ruled out for Monday's game at New Orleans. | 2026-12-26T02:34:51+00:00
+- Lawson Lovering (MEM) | día a día | Lovering will come off the bench in Tuesday's tilt with the 76ers. | 2026-12-26T02:34:51+00:00
+- Quinten Post (MEM) | baja (out) | Post (ankle) is listed as out for Saturday's game versus the Clippers. | 2026-12-26T02:34:51+00:00
+- Richie Saunders (MEM) | baja (out) | Saunders signed a two-way contract with the Grizzlies on Saturday, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Ty Jerome (MEM) | baja (out) | Jerome will miss at least three weeks due to a moderate right hamstring strain, NBA reporter Marc Stein reports. | 2026-12-26T02:34:51+00:00
+- Caris LeVert (MIL) | baja (out) | LeVert (knee) has been ruled out for Wednesday's game against Minnesota. | 2026-12-26T02:34:51+00:00
+- Jaime Jaquez Jr. (MIL) | baja (out) | Jaquez (ankle) is out for Wednesday's game against Minnesota. | 2026-12-26T02:34:51+00:00
+- Myles Turner (MIL) | baja (out) | The Bucks announced Monday that Turner sustained a sprained right MCL sprain according to Marc J. Spears of ESPN.com during Saturday's 119-111 win over Oklahoma City. An MRI confirmed the injury, and Turner will undergo treatment before being re-evaluated in six weeks. | 2026-12-26T02:34:51+00:00
+- Nate Ament (MIL) | baja (out) | Ament (back) has been ruled out for Wednesday's meeting with Minnesota, Cameron Ezeir of CBS 58 News reports. | 2026-12-26T02:34:51+00:00
+- Tyler Herro (MIL) | baja (out) | Herro (lumbar spine spasm) is out for Wednesday's game against the Timberwolves. | 2026-12-26T02:34:51+00:00
+- Anthony Edwards (MIN) | baja (out) | Edwards (knee) is aiming for a mid-to-late January return, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Bones Hyland (MIN) | baja (out) | Hyland (right ankle sprain) is out for Friday's game against the Thunder. | 2026-12-26T02:34:51+00:00
+- Joan Beringer (MIN) | baja (out) | Beringer (knee) has been ruled out for Friday's game against Oklahoma City. | 2026-12-26T02:34:51+00:00
+- Jonathan Kuminga (MIN) | baja (out) | Kuminga (foot/heel) has been ruled out for Friday's game against the Thunder. | 2026-12-26T02:34:51+00:00
+- Terrence Shannon Jr (MIN) | baja (out) | Shannon (wrist) has been ruled out for Friday's game against Oklahoma City. | 2026-12-26T02:34:51+00:00
+- Bennedict Mathurin (NOP) | baja (out) | Mathurin (foot) is questionable for Saturday's game against the Nets. | 2026-12-26T02:34:51+00:00
+- Karlo Matković (NOP) | baja (out) | Matkovic (Achilles) is listed as questionable for Saturday's game against Brooklyn. | 2026-12-26T02:34:51+00:00
+- Landry Shamet (NYK) | baja (out) | Shamet (calf) won't play Friday against the Spurs. | 2026-12-26T02:34:51+00:00
+- Miles McBride (NYK) | baja (out) | McBride (groin) won't play in Friday's game against the Spurs. | 2026-12-26T02:34:51+00:00
+- Mohamed Diawara (NYK) | baja (out) | Diawara (calf) will miss at least one week, Kristian Winfield of the New York Daily News reports. | 2026-12-26T02:34:51+00:00
+- Ajay Mitchell (OKC) | baja (out) | The Thunder announced that Mitchell suffered a torn ACL and MCL in his left knee and will miss the remainder of the season, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Cason Wallace (OKC) | baja (out) | Wallace underwent surgery Friday to repair a torn labrum in his left shoulder and will be re-evaluated before the end of the regular season, Clemente Almanza of USA Today reports. | 2026-12-26T02:34:51+00:00
+- Chet Holmgren (OKC) | baja (out) | Holmgren underwent a biological treatment Friday to address a small patellar tendon tear and will miss at least 8-10 weeks, Nick Crain of Slam reports. | 2026-12-26T02:34:51+00:00
+- Jalen Williams (OKC) | baja (out) | Williams (ankle) has been ruled out for Monday's game against the Pacers, according to the NBA's official injury report. | 2026-12-26T02:34:51+00:00
+- Jaylin Williams (OKC) | baja (out) | Williams (illness) is out for Friday's game against the Timberwolves, per Clemente Almanza of USA Today. | 2026-12-26T02:34:51+00:00
+- Thomas Sorber (OKC) | baja (out) | Sorber underwent an arthroscopic knee procedure Tuesday to address inflammation at the patellofemoral joint in his right knee, and he's expected to return to on-court activities in 6-8 weeks, Steve McGehee of News 9 Oklahoma City reports. | 2026-12-26T02:34:51+00:00
+- Franz Wagner (ORL) | baja (out) | Wagner (ankle) is progressing well in his recovery and is expected to be back on the court some time next week, Philip Rossman-Reich of OrlandoMagicDaily.com reports. | 2026-12-26T02:34:51+00:00
+- Goga Bitadze (ORL) | baja (out) | Bitadze was diagnosed with a ruptured left pectoral tendon and will miss the remainder of the 2026-27 campaign, Jason Beede of the Orlando Sentinel reports. | 2026-12-26T02:34:51+00:00
+- Izaiyah Nelson (ORL) | baja (out) | Nelson recently underwent a second surgery on his left ankle and is without a timetable for a return, Jason Beede of the Orlando Sentinel reports. | 2026-12-26T02:34:51+00:00
+- Jase Richardson (ORL) | día a día | Richardson (concussion) is questionable for Saturday's game against the Raptors. | 2026-12-26T02:34:51+00:00
+- Jonathan Isaac (ORL) | baja (out) | Isaac (knee) won't play Wednesday versus the Cavs. | 2026-12-26T02:34:51+00:00
+- Noah Penda (ORL) | baja (out) | Penda (hamstring) has been ruled out for Wednesday's game against Cleveland. | 2026-12-26T02:34:51+00:00
+- Paolo Banchero (ORL) | baja (out) | Banchero (ankle) has been ruled out for Monday's game against the Kings. | 2026-12-26T02:34:51+00:00
+- Ariel Hukporti (PHI) | baja (out) | Hukporti has sustained a season-ending ruptured right Achilles tendon, per Shams Charania of ESPN. | 2026-12-26T02:34:51+00:00
+- Joel Embiid (PHI) | baja (out) | Embiid (ankle) has been ruled out for Friday's game against the Lakers, per the official NBA injury report. | 2026-12-26T02:34:51+00:00
+- Collin Gillespie (PHX) | baja (out) | Gillespie (ankle) is questionable for Saturday's game against the Mavericks. | 2026-12-26T02:34:51+00:00
+- Dillon Brooks (PHX) | baja (out) | Brooks remains week-to-week in his recovery from a left knee strain, Hayden Cilley of ClutchPoints.com reports. | 2026-12-26T02:34:51+00:00
+- Koa Peat (PHX) | baja (out) | Peat (ankle) remains week-to-week in his recover from a left ankle boney edema, Hayden Cilley of ClutchPoints.com reports. | 2026-12-26T02:34:51+00:00
+- Mark Williams (PHX) | baja (out) | Williams underwent surgery Thursday to repair a torn labrum in his left shoulder and will miss an extended period of time, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Damian Lillard (POR) | baja (out) | Lillard (calf) is under review by the NBA's fitness-to-play panel over the possibility of a new blood clot in the same calf he dealt with in 2025 and is awaiting clearance, per Shams Charania of ESPN. | 2026-12-26T02:34:51+00:00
+- Shaedon Sharpe (POR) | baja (out) | Sharpe suffered a torn meniscus in his knee and is expected to miss six months, per Shams Charania of ESPN. | 2026-12-26T02:34:51+00:00
+- Vít Krejčí (POR) | baja (out) | Krejci underwent surgery on his fractured left ankle Wednesday and will be re-evaluated in eight weeks, Brett Siegel of ClutchPoints.com reports. | 2026-12-26T02:34:51+00:00
+- Ben Simmons (SAC) | baja (out) | Simmons underwent successful surgery Tuesday to repair a torn right Achilles tendon, James Ham of ESPN 1320 Sacramento reports. | 2026-12-26T02:34:51+00:00
+- Keegan Murray (SAC) | baja (out) | Murray will miss at least one more week as he continues to recover from a left ankle injury, Sean Cunningham of Fox 40 Sacramento reports. | 2026-12-26T02:34:51+00:00
+- Leaky Black (SAC) | baja (out) | Black (ankle) is listed as out for Wednesday's game against Dallas. | 2026-12-26T02:34:51+00:00
+- De'Aaron Fox (SAS) | baja (out) | Fox is expected to miss several weeks due to a right hamstring strain, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Jayden Quaintance (SAS) | baja (out) | Quaintance (knee) has been ruled out for Tuesday's game against the Cavaliers, Matt Guzman of SI.com reports. | 2026-12-26T02:34:51+00:00
+- Keldon Johnson (SAS) | baja (out) | Johnson will miss at least a few weeks due to a right hamstring strain, Shams Charania of ESPN reports. | 2026-12-26T02:34:51+00:00
+- Maliq Brown (SAS) | día a día | Brown (back) scored eight points (3-3 FG, 2-2 3Pt) and added a rebound across 10 minutes off the bench in Saturday's 102-98 preseason loss to the Suns. | 2026-12-26T02:34:51+00:00
+- Jakob Poeltl (TOR) | baja (out) | Poeltl (oblique) is questionable for Saturday's game against Orlando. | 2026-12-26T02:34:51+00:00
+- Jamison Battle (TOR) | día a día | Battle (ankle) is considered questionable for Saturday's game against the Magic. | 2026-12-26T02:34:51+00:00
+- Kawhi Leonard (TOR) | baja (out) | Leonard (knee) will be sidelined until at least the All-Star break after undergoing arthroscopic surgery to address swelling, NBA reporter Marc Stein reports. | 2026-12-26T02:34:51+00:00
+- Scottie Barnes (TOR) | baja (out) | Head coach Darko Rajakovic said Sunday that Barnes will miss at least one more week due to a right knee hyperextension, though he avoided structural damage, per NBA reporter Marc Stein. | 2026-12-26T02:34:51+00:00
+- Trayce Jackson-Davis (TOR) | baja (out) | Jackson-Davis (ankle) has been ruled out for Tuesday's game at Washington, Blake Murphy of Sportsnet.ca reports. | 2026-12-26T02:34:51+00:00
+- Darryn Peterson (UTA) | baja (out) | Peterson is expected to miss one to two weeks with a strained groin, Tim MacMahon of ESPN.com reports. | 2026-12-26T02:34:51+00:00
+- Josh Green (UTA) | baja (out) | Green (ankle) was spotted participating in shooting drills during Tuesday's practice, per Shreyas Laddha of The Salt Lake Tribune. | 2026-12-26T02:34:51+00:00
+- Jusuf Nurkić (UTA) | día a día | Nurkic is questionable for Saturday's game against the Pacers due to a right foot injury. | 2026-12-26T02:34:51+00:00
+- Lauri Markkanen (UTA) | día a día | Markkanen (calf) is listed as questionable for Saturday's game versus Indiana. | 2026-12-26T02:34:51+00:00
+- Anthony Davis (WAS) | día a día | Davis (back) is listed as questionable for Saturday's game against the Trail Blazers. | 2026-12-26T02:34:51+00:00
+- Jamir Watkins (WAS) | baja (out) | The Wizards announced Thursday that Watkins has undergone surgery for a torn ACL. | 2026-12-26T02:34:51+00:00
+- Justin Champagnie (WAS) | baja (out) | Champagnie (foot) is expected to miss several months, per Josh Robbins of The Athletic. | 2026-12-26T02:34:51+00:00
+- Kyshawn George (WAS) | día a día | George (groin) is questionable for Saturday's game against Portland. | 2026-12-26T02:34:51+00:00
+- Tristan Vukčević (WAS) | baja (out) | Vukcevic (hip) has been ruled out for Thursday's game at Miami. | 2026-12-26T02:34:51+00:00
 
 JUGADORES DE LA JORNADA — TEMPORADA, ÚLTIMOS 5/10/15 Y PARTIDO A PARTIDO
 Formato log: FECHA vs RIVAL (L=local, V=visitante) | TITULAR/SUPLENTE | MIN | PTS REB AST | STL BLK TOV | PRA PR PA RA (= combinados)
@@ -483,7 +480,7 @@ Formato log: FECHA vs RIVAL (L=local, V=visitante) | TITULAR/SUPLENTE | MIN | PT
     2026-11-23 vs BOS (L) | TITULAR | MIN 27.0 | PTS 2 REB 3 AST 7 | STL 2 BLK 0 TOV 2 | PRA 12 PR 5 PA 9 RA 10
     2026-11-20 vs MEM (V) | TITULAR | MIN 24.78 | PTS 9 REB 1 AST 5 | STL 2 BLK 2 TOV 2 | PRA 15 PR 10 PA 14 RA 6
     2026-11-19 vs DAL (V) | SUPLENTE | MIN 19.32 | PTS 0 REB 2 AST 2 | STL 3 BLK 0 TOV 4 | PRA 4 PR 2 PA 2 RA 4
-- Draymond Green | GSW vs DEN (local) | baja (out) | Temporada 4.14/4.64/6.05 PTS/REB/AST | 5J 4.67/3.67/6.67 | 10J 5.33/4.33/5.33 | 15J 5/4.55/5 | DNP 15J: 4
+- Draymond Green | GSW vs DEN (local) | disponible | Temporada 4.14/4.64/6.05 PTS/REB/AST | 5J 4.67/3.67/6.67 | 10J 5.33/4.33/5.33 | 15J 5/4.55/5 | DNP 15J: 4
     2026-12-24 vs LAC (V) | TITULAR | MIN 31.18 | PTS 4 REB 5 AST 8 | STL 0 BLK 0 TOV 3 | PRA 17 PR 9 PA 12 RA 13
     2026-12-21 vs MIL | NO JUGÓ
     2026-12-19 vs TOR | NO JUGÓ
@@ -601,7 +598,7 @@ Formato log: FECHA vs RIVAL (L=local, V=visitante) | TITULAR/SUPLENTE | MIN | PT
     2026-11-20 vs MEM (V) | SUPLENTE | MIN 4.28 | PTS 0 REB 2 AST 1 | STL 0 BLK 0 TOV 0 | PRA 3 PR 2 PA 1 RA 3
 - Moses Moody | GSW vs DEN (local) | baja (out) | Temporada n/d PTS/REB/AST | 5J n/d | 10J n/d | 15J n/d | DNP 15J: 1
     2026-10-27 vs DEN | NO JUGÓ
-- Stephen Curry | GSW vs DEN (local) | día a día | Temporada 29.06/3.94/4.06 PTS/REB/AST | 5J 30.5/5.75/4.75 | 10J 27.11/3.89/3.56 | 15J 30.21/4.29/4.36 | DNP 15J: 1
+- Stephen Curry | GSW vs DEN (local) | disponible | Temporada 29.06/3.94/4.06 PTS/REB/AST | 5J 30.5/5.75/4.75 | 10J 27.11/3.89/3.56 | 15J 30.21/4.29/4.36 | DNP 15J: 1
     2026-12-24 vs LAC (V) | TITULAR | MIN 31.12 | PTS 32 REB 10 AST 3 | STL 2 BLK 1 TOV 1 | PRA 45 PR 42 PA 35 RA 13
     2026-12-21 vs MIL (V) | TITULAR | MIN 30.77 | PTS 31 REB 2 AST 6 | STL 1 BLK 0 TOV 4 | PRA 39 PR 33 PA 37 RA 8
     2026-12-19 vs TOR (V) | TITULAR | MIN 33.5 | PTS 19 REB 7 AST 7 | STL 0 BLK 0 TOV 1 | PRA 33 PR 26 PA 26 RA 14
@@ -1307,18 +1304,18 @@ El detalle partido a partido de todos los jugadores está en datos.json → play
 - Quenton Jackson | IND | baja (out) | Temporada 9.1/3.19/2.62 PTS/REB/AST | 5J 8.2/2/1.4 | 10J 8.1/2.7/2.6 | 15J 9.47/3.53/2.53
 - T.J. McConnell | IND | disponible | Temporada 7.56/2.19/4.62 PTS/REB/AST | 5J 8.2/2.6/5.2 | 10J 8/2.11/4.89 | 15J 8.07/2.36/5
 - Tyrese Haliburton | IND | baja (out) | Temporada 19.88/3.38/7.88 PTS/REB/AST | 5J 18/2.25/6.25 | 10J 19.88/3.38/7.88 | 15J 19.88/3.38/7.88
-- Aaron Gordon | LAC | disponible | Temporada 10/4.91/2.39 PTS/REB/AST | 5J 9.4/5.2/3.2 | 10J 8.1/4.9/2.9 | 15J 10.13/4.93/2.67
+- Aaron Gordon | LAC | disponible | Temporada 16/5.5/3 PTS/REB/AST | 5J 9.4/5.2/3.2 | 10J 8.1/4.9/2.9 | 15J 10.13/4.93/2.67
 - Baba Miller | LAC | disponible | Temporada 5/2.58/1.17 PTS/REB/AST | 5J 8.8/5.4/2.8 | 10J 7.11/4.11/1.89 | 15J 6.17/3.17/1.58
 - Bradley Beal | LAC | baja (out) | Temporada n/d PTS/REB/AST | 5J n/d | 10J n/d | 15J n/d
 - Brandon Ingram | LAC | disponible | Temporada 15.85/4.69/4.15 PTS/REB/AST | 5J 11.2/3.4/2.4 | 10J 15.7/4.4/4.3 | 15J 15.85/4.69/4.15
 - Brook Lopez | LAC | disponible | Temporada 13.21/4.97/1.69 PTS/REB/AST | 5J 13.4/4/1.4 | 10J 10.7/4.6/1.5 | 15J 11.2/4.73/1.4
 - Cam Christie | LAC | disponible | Temporada 2.58/0.58/0.5 PTS/REB/AST | 5J 6/1.33/1.33 | 10J 3.43/0.71/0.71 | 15J 3/0.62/0.62
-- Darius Garland | LAC | día a día | Temporada 18.89/2.04/6.79 PTS/REB/AST | 5J 14.8/2/7 | 10J 15.8/1.8/7.2 | 15J 16.93/1.73/6.67
+- Darius Garland | LAC | baja (out) | Temporada 18.89/2.04/6.79 PTS/REB/AST | 5J 14.8/2/7 | 10J 15.8/1.8/7.2 | 15J 16.93/1.73/6.67
 - Gradey Dick | LAC | disponible | Temporada 6.18/3.09/0.91 PTS/REB/AST | 5J 5.2/4.4/1.6 | 10J 4.67/4/1.5 | 15J 4.5/3.88/1.38
-- Isaiah Jackson | LAC | día a día | Temporada 7.12/4.5/1.46 PTS/REB/AST | 5J 3.8/3.8/1 | 10J 7/4.3/1.1 | 15J 6.27/3.93/1
+- Isaiah Jackson | LAC | baja (out) | Temporada 7.12/4.5/1.46 PTS/REB/AST | 5J 3.8/3.8/1 | 10J 7/4.3/1.1 | 15J 6.27/3.93/1
 - Jalen Pickett | LAC | disponible | Temporada 3.22/0.56/2 PTS/REB/AST | 5J 6.33/0.33/4.33 | 10J 6.33/0.33/4.33 | 15J 4.75/0.25/3.25
 - Jordan Miller | LAC | baja (out) | Temporada n/d PTS/REB/AST | 5J n/d | 10J n/d | 15J n/d
-- Keaton Wagler | LAC | día a día | Temporada 11.21/3.39/2.43 PTS/REB/AST | 5J 11.4/3.4/2 | 10J 11.8/3.3/2.1 | 15J 10.07/3.47/1.87
+- Keaton Wagler | LAC | disponible | Temporada 11.21/3.39/2.43 PTS/REB/AST | 5J 11.4/3.4/2 | 10J 11.8/3.3/2.1 | 15J 10.07/3.47/1.87
 - Kobe Sanders | LAC | disponible | Temporada 6.79/2.21/1.64 PTS/REB/AST | 5J 8.8/2/1.2 | 10J 7.22/2.22/1 | 15J 5.71/1.79/0.71
 - Max Strus | LAC | disponible | Temporada 8.43/4.43/2.74 PTS/REB/AST | 5J 11.8/5.2/1.8 | 10J 8.3/5.3/2.3 | 15J 7.8/4.93/2.33
 - Nick Martinelli | LAC | disponible | Temporada 3/1.67/0.56 PTS/REB/AST | 5J 3.33/2.33/1 | 10J 2.4/1.6/0.6 | 15J 3.38/1.75/0.5
