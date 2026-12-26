@@ -176,9 +176,34 @@ class SupabaseREST:
             query = {"select": columns, "limit": str(page), "offset": str(start)}
             if params:
                 query.update(params)
-            batch, _ = self._get(table, query)
+            batch, headers = self._get(table, query)
             batch = batch or []
             rows.extend(batch)
+            # La primera página trae el total exacto en content-range: si hay
+            # varias páginas se descargan en paralelo (PostgREST admite
+            # peticiones concurrentes).
+            if start == 0 and len(batch) == page:
+                total = 0
+                try:
+                    total = int((headers.get("content-range") or "").split("/")[-1])
+                except ValueError:
+                    total = 0
+                if total > page:
+                    remaining = list(range(page, total, page))
+                    if remaining:
+                        from concurrent.futures import ThreadPoolExecutor
+
+                        def fetch_page(offset: int) -> list[dict[str, Any]]:
+                            page_query = {"select": columns, "limit": str(page), "offset": str(offset)}
+                            if params:
+                                page_query.update(params)
+                            data, _ = self._get(table, page_query)
+                            return data or []
+
+                        with ThreadPoolExecutor(max_workers=6) as pool:
+                            for extra in pool.map(fetch_page, remaining):
+                                rows.extend(extra)
+                    return rows
             if len(batch) < page:
                 break
             start += page
@@ -252,7 +277,7 @@ GAME_COLUMNS = (
 
 
 def fetch_games_in_window(client: SupabaseREST, start_utc: str, end_utc: str) -> list[dict[str, Any]]:
-    return client.select(
+    rows = client.select(
         "games",
         GAME_COLUMNS,
         {
@@ -261,19 +286,25 @@ def fetch_games_in_window(client: SupabaseREST, start_utc: str, end_utc: str) ->
             "order": "start_time_utc.asc",
         },
     )
+    return [row for row in rows if is_regular_season_game(row.get("external_id"))]
 
 
 def fetch_games_by_date(client: SupabaseREST, day: date) -> list[dict[str, Any]]:
-    return client.select(
+    rows = client.select(
         "games",
         GAME_COLUMNS,
         {"game_date": f"eq.{day.isoformat()}", "order": "start_time_utc.asc"},
     )
+    return [row for row in rows if is_regular_season_game(row.get("external_id"))]
 
 
 def is_regular_season_game(external_id: Any) -> bool:
-    """NBA: 001=pretemporada, 002=temporada regular, 003=All-Star, 004=playoffs."""
-    return str(external_id or "").startswith(("002", "004"))
+    """NBA: 001=pretemporada, 002=temporada regular, 003=All-Star, 004=playoffs.
+
+    Solo cuentan temporada regular, playoffs y Cup (006): la pretemporada y
+    el All-Star no entran en la fuente pública actual.
+    """
+    return str(external_id or "").startswith(("002", "004", "006"))
 
 
 def fetch_finished_games(client: SupabaseREST, season: str) -> list[dict[str, Any]]:
@@ -296,20 +327,38 @@ def fetch_player_game_stats(client: SupabaseREST, season: str) -> list[dict[str,
 
 
 def fetch_injuries(client: SupabaseREST) -> list[dict[str, Any]]:
-    rows = client.select(
-        "injury_snapshots",
-        "player_id,team_id,snapshot_at,status,designation,reason,source,source_url",
-        {"order": "snapshot_at.desc", "limit": "4000"},
-    )
+    # Solo se necesitan los snapshots recientes (últimas ~72 h). Se piden
+    # ordenados de más reciente a más antiguo y se corta al salir de la
+    # ventana; no se leen todos los históricos de la tabla.
+    rows: list[dict[str, Any]] = []
+    page_size = 1000
+    cutoff: str | None = None
+    offset = 0
+    while offset < 5000:
+        batch = client.select(
+            "injury_snapshots",
+            "player_id,team_id,snapshot_at,status,designation,reason,source,source_url",
+            {"order": "snapshot_at.desc", "limit": str(page_size), "offset": str(offset)},
+        )
+        if not batch:
+            break
+        rows.extend(batch)
+        newest = max(str(row.get("snapshot_at") or "") for row in batch)
+        try:
+            latest = datetime.fromisoformat(normalize_z(newest) or "")
+            cutoff = (latest - timedelta(hours=72)).isoformat()
+        except ValueError:
+            cutoff = None
+        oldest = min(str(row.get("snapshot_at") or "") for row in batch)
+        if cutoff is not None and oldest < cutoff:
+            break
+        if len(batch) < page_size:
+            break
+        offset += page_size
     if not rows:
         return []
-    newest = max(str(row.get("snapshot_at") or "") for row in rows)
-    try:
-        latest = datetime.fromisoformat(normalize_z(newest) or "")
-        cut = (latest - timedelta(hours=72)).isoformat()
-        rows = [row for row in rows if str(row.get("snapshot_at") or "") >= cut]
-    except ValueError:
-        pass
+    if cutoff is not None:
+        rows = [row for row in rows if str(row.get("snapshot_at") or "") >= cutoff]
     return rows
 
 
@@ -550,14 +599,19 @@ def resolve_odds(
 
 
 def fetch_nba_active_players(season: str) -> dict[int, dict[str, Any]]:
-    """Perfil activo desde PlayerIndex: nombre, posición, equipo, físico y dorsal."""
+    """Perfil activo desde PlayerIndex: nombre, posición, equipo, físico y dorsal.
+
+    Es un dato enriquecido opcional: si stats.nba.com cuelga (GitHub Actions)
+    se abandona rápido (timeout corto y 1 intento) y el generador sigue con los
+    datos de Supabase y del perfil guardado.
+    """
     try:
         from nba_api.stats.endpoints import PlayerIndex
     except Exception as error:  # noqa: BLE001
         LOGGER.warning("nba_api no disponible: %s", error)
         return {}
     try:
-        endpoint = PlayerIndex(season=season, timeout=60)
+        endpoint = PlayerIndex(season=season, timeout=12)
         frame = endpoint.player_index.get_data_frame()
     except Exception as error:  # noqa: BLE001
         LOGGER.warning("PlayerIndex falló: %s", error)
@@ -770,7 +824,7 @@ def enrich_players(
             "position": player.get("position") or nba_player.get("position"),
             "full_name": player.get("full_name") or nba_player.get("full_name"),
             "profile": {
-                "position": nba_player.get("position"),
+                "position": player.get("position") or nba_player.get("position"),
                 "jersey_number": nba_player.get("jersey_number"),
                 "height": nba_player.get("height"),
                 "weight": nba_player.get("weight"),
@@ -869,6 +923,37 @@ def jornada_injuries(
     return by_player, build_injuries_section(enriched)
 
 
+def load_saved_profiles() -> dict[int, dict[str, Any]]:
+    """Carga `public/jugadores_perfil.json` (perfil de la última generación).
+
+    Se usa como respaldo cuando stats.nba.com/PlayerIndex no responde, para
+    no perder posición, dorsal, físico, universidad, país, etc.
+    """
+    try:
+        raw = PROFILES_PATH.read_text(encoding="utf-8")
+        saved = json.loads(raw)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    players: dict[int, dict[str, Any]] = {}
+    for key, entry in saved.items():
+        try:
+            player_id = int(key)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        profile = entry.get("profile") or {}
+        players[player_id] = {
+            "external_id": player_id,
+            "full_name": entry.get("name"),
+            "position": entry.get("position") or profile.get("position"),
+            **(profile if isinstance(profile, dict) else {}),
+        }
+    return players
+
+
 def generate(
     client: SupabaseREST,
     day: date,
@@ -951,8 +1036,16 @@ def generate(
         )
 
     nba_players = {} if offline else fetch_nba_active_players(season)
-    if not nba_players and not offline:
-        warnings.append("Catálogo de posición/equipo de nba_api no disponible; se usan los datos de Supabase.")
+    if not nba_players:
+        # stats.nba.com no disponible (típico en GitHub Actions): se reutiliza
+        # el perfil guardado de la última generación, si existe, para no perder
+        # posición/jugador/país/etc.
+        nba_players = load_saved_profiles()
+        if not nba_players and not offline:
+            warnings.append(
+                "Catálogo de posición/equipo de nba_api no disponible; "
+                "se usan los datos de Supabase."
+            )
     players = enrich_players(raw_players, nba_players, teams)
 
     players_payload = build_players_payload(

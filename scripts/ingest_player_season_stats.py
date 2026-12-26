@@ -10,6 +10,7 @@ from typing import Any
 
 from ingestion_common import (
     LOGGER,
+    PAGE_SIZE,
     create_supabase_client,
     current_season,
     fetch_players,
@@ -332,6 +333,225 @@ def upsert_season_stats(
     return upserted, errors, failed_records
 
 
+def source_season_stats_from_game_logs(
+    client: Client,
+    season: str,
+    players_by_external_id: dict[int, str],
+    teams_by_external_id: dict[int, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Respaldo real: agrega `player_game_stats` en función (formato LeagueDashPlayerStats).
+
+    Se usa cuando stats.nba.com (LeagueDashPlayerStats) no responde. Solo
+    agrega partidos finalizados de temporada regular de la temporada vigente,
+    para jugadores activos con equipo. No inventa valores: un jugador sin
+    partidos no aparece.
+    """
+    # IDs internos de partidos finalizados de temporada regular con su fecha
+    games: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request_games() -> Any:
+            return (
+                client.table("games")
+                .select("id,external_id")
+                .eq("season", season)
+                .eq("status", "finished")
+                .order("external_id")
+                .range(start, end)
+                .execute()
+            )
+
+        page = retry(request_games, f"consulta games {start}-{end}").data or []
+        if not page:
+            break
+        games.extend(
+            game
+            for game in page
+            if str(game.get("external_id") or "").startswith(("002", "004"))
+        )
+        if len(page) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+    finished_ids = {str(game["id"]) for game in games}
+    if not finished_ids:
+        return [], []
+
+    internal_by_player_external = {
+        external_id: internal_id
+        for external_id, internal_id in players_by_external_id.items()
+    }
+    internal_ids = set(internal_by_player_external.values())
+
+    agg: dict[tuple[int, int], dict[str, float]] = {}
+    start = 0
+    while True:
+        end = start + PAGE_SIZE - 1
+
+        def request_stats() -> Any:
+            return (
+                client.table("player_game_stats")
+                .select(
+                    "player_id,team_id,game_id,minutes,points,rebounds,assists,"
+                    "steals,blocks,turnovers,field_goals_made,field_goals_attempted,"
+                    "free_throws_made,free_throws_attempted,offensive_rebounds,"
+                    "defensive_rebounds,did_not_play"
+                )
+                .eq("season", season)
+                .order("id")
+                .range(start, end)
+                .execute()
+            )
+
+        page = retry(request_stats, f"consulta player_game_stats {start}-{end}").data or []
+        if not page:
+            break
+        for row in page:
+            if str(row.get("game_id")) not in finished_ids:
+                continue
+            player_id = str(row.get("player_id") or "")
+            if player_id not in internal_ids:
+                continue
+            if row.get("did_not_play") or row.get("minutes") is None:
+                continue
+            team_id = str(row.get("team_id") or "")
+            key = (player_id, team_id)
+            bucket = agg.setdefault(
+                key,
+                {
+                    "gp": 0,
+                    "min": 0.0,
+                    "pts": 0.0,
+                    "reb": 0.0,
+                    "ast": 0.0,
+                    "stl": 0.0,
+                    "blk": 0.0,
+                    "tov": 0.0,
+                    "fgm": 0.0,
+                    "fga": 0.0,
+                    "ftm": 0.0,
+                    "fta": 0.0,
+                    "oreb": 0.0,
+                    "dreb": 0.0,
+                },
+            )
+            bucket["gp"] += 1
+            bucket["min"] += float(row.get("minutes") or 0)
+            bucket["pts"] += float(row.get("points") or 0)
+            bucket["reb"] += float(row.get("rebounds") or 0)
+            bucket["ast"] += float(row.get("assists") or 0)
+            bucket["stl"] += float(row.get("steals") or 0)
+            bucket["blk"] += float(row.get("blocks") or 0)
+            bucket["tov"] += float(row.get("turnovers") or 0)
+            bucket["fgm"] += float(row.get("field_goals_made") or 0)
+            bucket["fga"] += float(row.get("field_goals_attempted") or 0)
+            bucket["ftm"] += float(row.get("free_throws_made") or 0)
+            bucket["fta"] += float(row.get("free_throws_attempted") or 0)
+            bucket["oreb"] += float(row.get("offensive_rebounds") or 0)
+            bucket["dreb"] += float(row.get("defensive_rebounds") or 0)
+        if len(page) < PAGE_SIZE:
+            break
+        start += PAGE_SIZE
+
+    external_by_internal = {
+        internal_id: external_id
+        for external_id, internal_id in players_by_external_id.items()
+    }
+    team_external_by_internal = {
+        internal_id: int(external_id)
+        for external_id, internal_id in teams_by_external_id.items()
+    }
+
+    def pair(made: float, attempted: float) -> float | None:
+        if attempted <= 0:
+            return None
+        return round(made / attempted, 4)
+
+    totals_rows: list[dict[str, Any]] = []
+    per_game_rows: list[dict[str, Any]] = []
+    for (player_internal, team_internal), values in agg.items():
+        player_external = external_by_internal.get(player_internal)
+        team_external = team_external_by_internal.get(team_internal)
+        if not player_external or not team_external:
+            continue
+        gp = values["gp"] or 1
+        base = {
+            "PLAYER_ID": player_external,
+            "TEAM_ID": team_external,
+            "GP": gp,
+        }
+        totals_rows.append(
+            {
+                **base,
+                "MIN": values["min"],
+                "PTS": values["pts"],
+                "REB": values["reb"],
+                "AST": values["ast"],
+                "STL": values["stl"],
+                "BLK": values["blk"],
+                "TOV": values["tov"],
+                "FGM": values["fgm"],
+                "FGA": values["fga"],
+                "FG_PCT": pair(values["fgm"], values["fga"]),
+                "FTM": values["ftm"],
+                "FTA": values["fta"],
+                "FT_PCT": pair(values["ftm"], values["fta"]),
+                "OREB": values["oreb"],
+                "DREB": values["dreb"],
+            }
+        )
+        per_game_rows.append(
+            {
+                **base,
+                "MIN": round(values["min"] / gp, 2),
+                "PTS": round(values["pts"] / gp, 2),
+                "REB": round(values["reb"] / gp, 2),
+                "AST": round(values["ast"] / gp, 2),
+                "STL": round(values["stl"] / gp, 2),
+                "BLK": round(values["blk"] / gp, 2),
+                "TOV": round(values["tov"] / gp, 2),
+                "OREB": round(values["oreb"] / gp, 2),
+                "DREB": round(values["dreb"] / gp, 2),
+            }
+        )
+    return totals_rows, per_game_rows
+
+
+def source_season_stats_with_fallback(
+    client: Client,
+    season: str,
+    season_type: str,
+    players_by_external_id: dict[int, str],
+    teams_by_external_id: dict[int, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """stats.nba.com y, si falla, agregado real desde player_game_stats."""
+    try:
+        totals, per_game = source_season_stats(season, season_type)
+        return totals, per_game, "stats.nba.com"
+    except Exception as error:  # noqa: BLE001
+        LOGGER.warning(
+            "LeagueDashPlayerStats %s falló (%s); se agrega desde player_game_stats",
+            season,
+            error,
+        )
+    if season_type != "Regular Season":
+        raise RuntimeError(
+            f"No hay respaldo para season_type={season_type!r}: solo temporada regular"
+        )
+    totals, per_game = source_season_stats_from_game_logs(
+        client,
+        season,
+        players_by_external_id,
+        teams_by_external_id,
+    )
+    if not totals:
+        raise RuntimeError(
+            f"No hay respaldo de estadísticas de temporada desde player_game_stats para {season}"
+        )
+    return totals, per_game, "player_game_stats"
+
+
 def run_ingestion(
     client: Client,
     season: str,
@@ -351,15 +571,21 @@ def run_ingestion(
     )
 
     try:
-        totals, per_game = source_season_stats(season, season_type)
+        players_by_external_id = fetch_players(client)
+        teams_by_external_id = fetch_teams(client)
+        totals, per_game, source = source_season_stats_with_fallback(
+            client,
+            season,
+            season_type,
+            players_by_external_id,
+            teams_by_external_id,
+        )
         selected_totals = totals[offset : offset + limit] if limit > 0 else totals[offset:]
         selected_keys = {row_key(row) for row in selected_totals}
         selected_per_game = [
             row for row in per_game if row_key(row) in selected_keys
         ]
 
-        players_by_external_id = fetch_players(client)
-        teams_by_external_id = fetch_teams(client)
         rows, validation_errors, skipped = build_season_rows(
             selected_totals,
             selected_per_game,
@@ -383,6 +609,7 @@ def run_ingestion(
         metadata = {
             "season": season,
             "season_type": season_type,
+            "source": source,
             "source_totals": len(totals),
             "source_per_game": len(per_game),
             "selected": len(selected_totals),
@@ -404,8 +631,9 @@ def run_ingestion(
         )
 
         LOGGER.info(
-            "Ingesta terminada: procesados=%s, upserted=%s, "
+            "Ingesta terminada: fuente=%s, procesados=%s, upserted=%s, "
             "errores=%s, estado=%s",
+            source,
             len(selected_totals),
             upserted,
             failed,
@@ -440,15 +668,21 @@ def run_dry_run(
     limit: int,
     offset: int,
 ) -> int:
-    totals, per_game = source_season_stats(season, season_type)
+    players_by_external_id = fetch_players(client)
+    teams_by_external_id = fetch_teams(client)
+    totals, per_game, source = source_season_stats_with_fallback(
+        client,
+        season,
+        season_type,
+        players_by_external_id,
+        teams_by_external_id,
+    )
     selected_totals = totals[offset : offset + limit] if limit > 0 else totals[offset:]
     selected_keys = {row_key(row) for row in selected_totals}
     selected_per_game = [
         row for row in per_game if row_key(row) in selected_keys
     ]
 
-    players_by_external_id = fetch_players(client)
-    teams_by_external_id = fetch_teams(client)
     rows, errors, skipped = build_season_rows(
         selected_totals,
         selected_per_game,
@@ -460,9 +694,10 @@ def run_dry_run(
     )
 
     LOGGER.info(
-        "Dry-run: fuente_totales=%s, fuente_per_game=%s, "
+        "Dry-run: fuente=%s, fuente_totales=%s, fuente_per_game=%s, "
         "seleccionados=%s, filas_validas=%s, errores=%s, "
         "omitidos_sin_equipo=%s",
+        source,
         len(totals),
         len(per_game),
         len(selected_totals),
@@ -480,12 +715,21 @@ def run_check_only(
     season: str,
     season_type: str,
 ) -> int:
-    totals, per_game = source_season_stats(season, season_type)
+    players_by_external_id = fetch_players(client)
+    teams_by_external_id = fetch_teams(client)
+    totals, per_game, source = source_season_stats_with_fallback(
+        client,
+        season,
+        season_type,
+        players_by_external_id,
+        teams_by_external_id,
+    )
     LOGGER.info(
-        "Check-only: Supabase OK, temporada=%s, tipo=%s, "
+        "Check-only: Supabase OK, temporada=%s, tipo=%s, fuente=%s, "
         "totales=%s, per_game=%s",
         season,
         season_type,
+        source,
         len(totals),
         len(per_game),
     )

@@ -242,8 +242,8 @@ async function fetchPagedRows<T>(
 }
 
 function isCountingSeasonGame(externalId: string): boolean {
-  // NBA: 001 pretemporada, 002 temporada regular, 003 All-Star, 004 playoffs.
-  return externalId.startsWith("002") || externalId.startsWith("004");
+  // NBA: 001 pretemporada, 002 temporada regular, 003 All-Star, 004 playoffs, 006 Cup.
+  return externalId.startsWith("002") || externalId.startsWith("004") || externalId.startsWith("006");
 }
 
 function currentSeason(moment: Date): string {
@@ -626,11 +626,14 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       return { data: result.data as PlayerGameStatRow[] | null, error: result.error };
     }),
     fetchPagedRows<InjurySnapshotRow>(async (from, to) => {
+      if (from > 0) return { data: [], error: null };
+      const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
       const result = await supabase
         .from("injury_snapshots")
         .select("player_id,team_id,snapshot_at,status,designation,reason,source,source_url")
+        .gte("snapshot_at", cutoff)
         .order("snapshot_at", { ascending: false })
-        .range(from, to);
+        .range(from, Math.min(to, 999));
       return { data: result.data as InjurySnapshotRow[] | null, error: result.error };
     }),
     fetchPagedRows<StandingRow>(async (from, to) => {

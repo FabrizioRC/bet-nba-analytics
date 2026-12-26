@@ -338,7 +338,7 @@ class IngestGamesTests(unittest.TestCase):
                     return_value=fallback,
                 ) as espn:
                     fetched = source_games("2026-27", existing)
-        espn.assert_called_once_with("2026-27", existing)
+        espn.assert_called_once_with("2026-27", existing, days=None)
         self.assertEqual(fetched.source, "espn")
 
     def test_source_games_raises_when_all_sources_fail(self) -> None:

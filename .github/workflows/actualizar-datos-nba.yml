@@ -33,7 +33,7 @@ permissions:
 jobs:
   actualizar:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
 
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
@@ -85,17 +85,22 @@ jobs:
               print(f"{name}: {'presente' if os.getenv(name, '').strip() else 'ausente'}")
           PY
 
-      - name: Ingesta de partidos (calendario y resultados)
+      # Partidos y jugadores son independientes: se ejecutan en paralelo para
+      # reducir el tiempo total. Los siguientes pasos dependen de ambos.
+      - name: Ingesta de partidos y jugadores
         if: ${{ inputs.skip_ingestion != 'true' }}
-        run: python scripts/ingest_games.py --season ${{ steps.temporada.outputs.season }}
-
-      - name: Ingesta de jugadores
-        if: ${{ inputs.skip_ingestion != 'true' }}
-        run: python scripts/ingest_players.py
+        run: |
+          set -e
+          python scripts/ingest_games.py --season ${{ steps.temporada.outputs.season }} &
+          games_pid=$!
+          python scripts/ingest_players.py &
+          players_pid=$!
+          wait $games_pid
+          wait $players_pid
 
       - name: Ingesta de estadísticas por partido
         if: ${{ inputs.skip_ingestion != 'true' }}
-        run: python scripts/ingest_player_game_stats.py --season ${{ steps.temporada.outputs.season }} --request-delay 0.25
+        run: python scripts/ingest_player_game_stats.py --season ${{ steps.temporada.outputs.season }}
 
       - name: Ingesta de estadísticas de temporada
         if: ${{ inputs.skip_ingestion != 'true' }}

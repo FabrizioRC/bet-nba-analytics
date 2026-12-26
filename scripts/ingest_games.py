@@ -47,7 +47,7 @@ NBA_TEAM_ID_MAX = 1610612766
 STATS_SCHEDULE_ENDPOINT = "scheduleleaguev2"
 STATS_CONNECT_TIMEOUT = 15.0
 STATS_READ_TIMEOUT = 30.0
-STATS_MAX_ATTEMPTS = 5
+STATS_MAX_ATTEMPTS = 2
 CDN_CONNECT_TIMEOUT = 15.0
 CDN_READ_TIMEOUT = 30.0
 CDN_MAX_ATTEMPTS = 4
@@ -93,6 +93,19 @@ ESPN_SEASON_MARGIN_DAYS = 2
 # por un aplazamiento de la hora de inicio): se emparejan por equipos y una
 # ventana de horas, nunca por tiempo exacto.
 EXISTING_GAME_MATCH_HOURS = 4
+# Modo incremental (por defecto): solo se consultan los días que pueden haber
+# cambiado (partidos no terminados o de los últimos días). Los días ya
+# finalizados y sin cambios no se vuelven a descargar.
+RECENT_WINDOW_DAYS = 2
+# Si la fuente primaria (stats.nba.com) tarda más de este tiempo en la primera
+# petición se pasa al respaldo ESPN sin agotar los reintentos lentos. Cada
+# reintento cuesta hasta STATS_READ_TIMEOUT (30 s), así que 5 intentos son
+# hasta 150 s perdidos en runners donde stats.nba.com nunca responde.
+STATS_MAX_ATTEMPTS = 2
+# Códigos de partido de NBA: 001=pretemporada, 002=regular, 003=All-Star,
+# 004=playoffs, 006=Cup. En el proyecto solo se procesa temporada regular y
+# playoffs de la temporada vigente (sin pretemporada).
+COUNTING_GAME_PREFIXES = ("002", "004", "006")
 
 # ESPN usa sus propias abreviaturas de equipo. El resto coincide con la
 # abreviatura que ya guarda Supabase y con el teamId oficial de NBA.
@@ -460,6 +473,23 @@ def _extract_espn_season_days(payload: dict[str, Any]) -> list[str]:
     return sorted(days)
 
 
+def is_counting_game(external_id: Any) -> bool:
+    """True si el partido es de temporada regular, playoffs o Cup.
+
+    Excluye pretemporada (001), All-Star (003) y partidos sin código de fase.
+    Solo aplica a los `gameId` oficiales de NBA (10 digitos que empiezan por
+    `001`-`006`, p. ej. `0022600001`). Los eventos de ESPN (`401909097`, o
+    `ESPN-...`) no tienen codigo NBA de fase: se aceptan, y la pretemporada de
+    ESPN se descarta por `NON_NBA_TEAM` cuando enfrenta a un equipo no NBA.
+    """
+    text = str(external_id or "")
+    if text.startswith("ESPN-"):
+        return True
+    if re.fullmatch(r"00[1-6]\d{7}", text):
+        return text.startswith(COUNTING_GAME_PREFIXES)
+    return True
+
+
 def _fetch_espn_payload(day: str) -> dict[str, Any]:
     """Descarga el scoreboard de un día (YYYYMMDD) con reintentos.
 
@@ -560,6 +590,8 @@ def _espn_probe_payload(season: str) -> dict[str, Any]:
 def fetch_espn_schedule(
     season: str,
     existing_games: list[dict[str, Any]] | None = None,
+    *,
+    days: list[str] | None = None,
 ) -> ScheduleFetchResult:
     """Fuente de respaldo alternativa: scoreboard público de ESPN.
 
@@ -575,22 +607,32 @@ def fetch_espn_schedule(
     conserva su `external_id`. Los eventos que no existen en Supabase reciben
     un `external_id` estable derivado de su identificador de ESPN
     (`ESPN-<id>`).
+
+    Si se pasa `days` (lista YYYYMMDD), solo se descargan esos días: es el modo
+    incremental, que evita re-descargar la temporada completa cuando ya está
+    almacenada. Si es None, se obtiene el calendario de la temporada y se
+    descargan todos los días con partidos (carga completa).
     """
     started = time.monotonic()
-    # 1) Un día de la temporada devuelve el calendario completo (días con
-    #    partidos). Si ESPN no lo trae, se recorre el rango de la temporada.
-    start_day, end_day = _season_day_range(season)
-    probe_payload = _espn_probe_payload(season)
-    try:
-        season_days = _extract_espn_season_days(probe_payload)
-    except ScheduleSourceError:
-        # Sin calendar en el payload: se consultan todos los días del rango de
-        # la temporada.
-        total_days = (end_day - start_day).days + 1
-        season_days = [
-            (start_day + timedelta(days=offset)).strftime("%Y%m%d")
-            for offset in range(total_days)
-        ]
+    # 1) Si no se indican días concretos, un día de la temporada devuelve el
+    #    calendario completo (días con partidos).
+    if days is None:
+        start_day, end_day = _season_day_range(season)
+        probe_payload = _espn_probe_payload(season)
+        try:
+            season_days = _extract_espn_season_days(probe_payload)
+        except ScheduleSourceError:
+            total_days = (end_day - start_day).days + 1
+            season_days = [
+                (start_day + timedelta(days=offset)).strftime("%Y%m%d")
+                for offset in range(total_days)
+            ]
+    else:
+        season_days = sorted(set(days))
+        if not season_days:
+            raise ScheduleSourceError(
+                f"ESPN incremental: no hay días a consultar para {season}"
+            )
 
     # 2) Descarga de todos los días con partidos. Cada día es una petición
     #    independiente. Si un día falla definitivamente se continúa, pero se
@@ -785,6 +827,8 @@ def _apply_existing_game_ids(
 def source_games(
     season: str,
     existing_games: list[dict[str, Any]] | None = None,
+    *,
+    incremental: bool = False,
 ) -> ScheduleFetchResult:
     """Obtiene los partidos de la temporada desde la fuente más fiable.
 
@@ -795,22 +839,129 @@ def source_games(
     `existing_games` (opcional) permite que la fuente ESPN conserve los
     external_id de NBA de los partidos que ya existen en Supabase, de modo que
     la ingesta actualice en vez de duplicar y no rompa `player_game_stats`.
+
+    Con `incremental=True` la fuente ESPN solo descarga los días que puedan
+    haber cambiado (partidos no terminados o de los últimos días), en lugar de
+    la temporada completa. Los días ya finalizados no se vuelven a pedir.
     """
     try:
-        return fetch_stats_schedule(season)
+        result = fetch_stats_schedule(season)
+        return _filter_incremental(result, existing_games) if incremental else result
     except ScheduleSourceError as stats_error:
         LOGGER.warning(
             "Fuente primaria agotada (%s); se intenta el CDN oficial de NBA",
             stats_error,
         )
     try:
-        return fetch_cdn_schedule(season)
+        result = fetch_cdn_schedule(season)
+        return _filter_incremental(result, existing_games) if incremental else result
     except ScheduleSourceError as cdn_error:
         LOGGER.warning(
             "CDN oficial de NBA agotado (%s); se intenta ESPN",
             cdn_error,
         )
-    return fetch_espn_schedule(season, existing_games)
+    days = None
+    if incremental:
+        days = incremental_espn_days(season, existing_games)
+    return fetch_espn_schedule(season, existing_games, days=days)
+
+
+def _filter_incremental(
+    result: ScheduleFetchResult,
+    existing_games: list[dict[str, Any]] | None,
+) -> ScheduleFetchResult:
+    """Filtra el resultado de una fuente completa a los partidos relevantes.
+
+    En modo incremental solo interesan:
+    - partidos que no estén en Supabase (nuevos en el calendario);
+    - partidos no terminados (scheduled/in_progress/postponed);
+    - partidos de los últimos `RECENT_WINDOW_DAYS` días (o futuros).
+    Los partidos ya terminados y anteriores a la ventana no se re-procesan.
+    """
+    if not existing_games:
+        return result
+    by_external = {
+        str(game.get("external_id") or ""): game for game in existing_games
+    }
+    today_et = datetime.now(ESPN_NBA_TIME_ZONE).date()
+    window_start = today_et - timedelta(days=RECENT_WINDOW_DAYS)
+    window_end = today_et + timedelta(days=2)
+    filtered: list[dict[str, Any]] = []
+    for source_game in result.games:
+        external_id = str(source_game.get("gameId") or "").strip()
+        existing = by_external.get(external_id)
+        if existing is None:
+            # Partido nuevo (no estaba en Supabase): debe procesarse.
+            filtered.append(source_game)
+            continue
+        status = str(existing.get("status") or "").strip().lower()
+        if status in {"in_progress", "postponed", "cancelled"}:
+            filtered.append(source_game)
+            continue
+        game_time = _parse_utc_or_none(source_game.get("gameDateTimeUTC"))
+        if game_time is None:
+            filtered.append(source_game)
+            continue
+        et_day = game_time.astimezone(ESPN_NBA_TIME_ZONE).date()
+        if window_start <= et_day <= window_end:
+            # Ventana reciente: resultados que acaban de cerrarse, partidos en
+            # vivo y próximos días (cambios de horario, cuotas...).
+            filtered.append(source_game)
+    LOGGER.info(
+        "Filtro incremental: %s de %s partidos requieren proceso",
+        len(filtered),
+        len(result.games),
+    )
+    return ScheduleFetchResult(games=filtered, source=result.source)
+
+
+def incremental_espn_days(
+    season: str,
+    existing_games: list[dict[str, Any]] | None,
+) -> list[str] | None:
+    """Días (YYYYMMDD ET) que deben consultarse en una pasada incremental.
+
+    En modo incremental no se re-descarga el calendario completo: los partidos
+    futuros ya están en Supabase y no cambian salvo casos puntuales. Se
+    consultan solo:
+    - los días desde hace `RECENT_WINDOW_DAYS` hasta hoy + 1 (resultados
+      recién cerrados, partidos en vivo y programación inmediata);
+    - los días de partidos PASADOS que no estén terminados (en vivo,
+      aplazados o que no se cerraron por alguna incidencia);
+    - el día anterior al de hoy, por si un partido nocturno del Este cae en
+      el día UTC siguiente.
+
+    Devuelve None si no hay datos previos de la temporada en Supabase: en ese
+    caso la carga debe ser completa.
+    """
+    if not existing_games:
+        return None
+    today_et = datetime.now(ESPN_NBA_TIME_ZONE).date()
+    days: set[str] = set()
+    for offset in range(-RECENT_WINDOW_DAYS, 2):
+        day = today_et + timedelta(days=offset)
+        days.add(day.strftime("%Y%m%d"))
+    season_start = date(int(season[:4]), 10, 1)
+    season_end = date(int(season[:4]) + 1, 6, 25)
+    for game in existing_games:
+        status = str(game.get("status") or "").strip().lower()
+        if status == "finished":
+            continue
+        game_time = _parse_utc_or_none(game.get("start_time_utc"))
+        if game_time is None:
+            continue
+        et_day = game_time.astimezone(ESPN_NBA_TIME_ZONE).date()
+        if not (season_start <= et_day <= season_end):
+            continue
+        # Partidos futuros ya programados: no hace falta re-descargarlos cada
+        # vez; solo interesan los de la ventana reciente.
+        if et_day >= today_et - timedelta(days=RECENT_WINDOW_DAYS):
+            continue
+        if status == "scheduled":
+            continue
+        for shift in (0, -1, 1):
+            days.add((et_day + timedelta(days=shift)).strftime("%Y%m%d"))
+    return sorted(days)
 
 
 def parse_game_datetime(value: Any) -> datetime:
@@ -876,6 +1027,14 @@ def validate_game(
 
     if not SEASON_PATTERN.fullmatch(season):
         return None, f"Temporada inválida: {season}"
+
+    # Solo temporada regular/playoffs/Cup de la temporada vigente: nunca
+    # pretemporada (001) ni All-Star (003) ni partidos sin prefijo.
+    if not is_counting_game(external_id):
+        return None, (
+            "NON_COUNTING_GAME: "
+            f"Partido {external_id} no es de temporada (pretemporada/All-Star)"
+        )
 
     try:
         game_datetime = parse_game_datetime(
@@ -994,6 +1153,9 @@ def build_game_rows(
             if error.startswith("NON_NBA_TEAM:"):
                 skipped.append(error)
                 continue
+            if error.startswith("NON_COUNTING_GAME:"):
+                skipped.append(error)
+                continue
             errors.append(error)
             continue
         if row is None:
@@ -1060,7 +1222,7 @@ def fetch_existing_games(
             return (
                 client.table("games")
                 .select(
-                    "id,external_id,game_date,start_time_utc,"
+                    "id,external_id,game_date,start_time_utc,status,"
                     "away_team_id,home_team_id"
                 )
                 .eq("season", season)
@@ -1080,6 +1242,7 @@ def fetch_existing_games(
                     "external_id": str(row.get("external_id") or ""),
                     "start_time_utc": row.get("start_time_utc")
                     or row.get("game_date"),
+                    "status": row.get("status"),
                     "away_team_external_id": team_external_by_id.get(
                         str(row.get("away_team_id") or "")
                     ),
@@ -1094,7 +1257,7 @@ def fetch_existing_games(
     return games
 
 
-def run_ingestion(client: Client, season: str) -> int:
+def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> int:
     started_at = utc_now()
     run_id = str(uuid.uuid4())
     insert_ingestion_log(
@@ -1113,7 +1276,11 @@ def run_ingestion(client: Client, season: str) -> int:
             season,
             teams_by_external_id,
         )
-        fetched = source_games(season, existing_games)
+        fetched = source_games(
+            season,
+            existing_games,
+            incremental=incremental,
+        )
         source = fetched.games
         rows, validation_errors, status_counts, skipped = build_game_rows(
             source,
@@ -1132,6 +1299,8 @@ def run_ingestion(client: Client, season: str) -> int:
         metadata = {
             "season": season,
             "source": fetched.source,
+            "incremental": incremental,
+            "existing_games": len(existing_games),
             "status_counts": dict(status_counts),
             "teams_mapped": len(teams_by_external_id),
             "skipped_non_nba": len(skipped),
@@ -1150,9 +1319,10 @@ def run_ingestion(client: Client, season: str) -> int:
         )
 
         LOGGER.info(
-            "Ingesta terminada: fuente=%s, procesados=%s, upserted=%s, "
-            "errores=%s, estado=%s",
+            "Ingesta terminada: fuente=%s, incremental=%s, procesados=%s, "
+            "upserted=%s, errores=%s, estado=%s",
             fetched.source,
+            incremental,
             len(source),
             upserted,
             failed,
@@ -1175,14 +1345,23 @@ def run_ingestion(client: Client, season: str) -> int:
         return 1
 
 
-def run_dry_run(client: Client, season: str) -> int:
+def run_dry_run(
+    client: Client,
+    season: str,
+    *,
+    incremental: bool = True,
+) -> int:
     teams_by_external_id = fetch_teams(client)
     existing_games = fetch_existing_games(
         client,
         season,
         teams_by_external_id,
     )
-    fetched = source_games(season, existing_games)
+    fetched = source_games(
+        season,
+        existing_games,
+        incremental=incremental,
+    )
     source = fetched.games
     rows, errors, status_counts, skipped = build_game_rows(
         source,
@@ -1191,9 +1370,10 @@ def run_dry_run(client: Client, season: str) -> int:
         utc_now(),
     )
     LOGGER.info(
-        "Dry-run: origen=%s, partidos_fuente=%s, equipos=%s, filas_validas=%s, "
-        "errores=%s, omitidos_no_nba=%s, estados=%s",
+        "Dry-run: origen=%s, incremental=%s, partidos_fuente=%s, equipos=%s, "
+        "filas_validas=%s, errores=%s, omitidos=%s, estados=%s",
         fetched.source,
+        incremental,
         len(source),
         len(teams_by_external_id),
         len(rows),
@@ -1206,19 +1386,29 @@ def run_dry_run(client: Client, season: str) -> int:
     return 1 if errors else 0
 
 
-def run_check_only(client: Client, season: str) -> int:
+def run_check_only(
+    client: Client,
+    season: str,
+    *,
+    incremental: bool = True,
+) -> int:
     teams_by_external_id = fetch_teams(client)
     existing_games = fetch_existing_games(
         client,
         season,
         teams_by_external_id,
     )
-    fetched = source_games(season, existing_games)
+    fetched = source_games(
+        season,
+        existing_games,
+        incremental=incremental,
+    )
     LOGGER.info(
-        "Check-only: Supabase OK, equipos=%s, origen=%s, partidos_fuente=%s, "
-        "temporada=%s",
+        "Check-only: Supabase OK, equipos=%s, origen=%s, incremental=%s, "
+        "partidos_fuente=%s, temporada=%s",
         len(teams_by_external_id),
         fetched.source,
+        incremental,
         len(fetched.games),
         season,
     )
@@ -1245,6 +1435,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Valida partidos y equipos sin escribir",
     )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Carga completa del calendario (por defecto solo incremental)",
+    )
     return parser.parse_args()
 
 
@@ -1254,6 +1449,7 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     args = parse_args()
+    incremental = not args.full
     load_environment()
 
     try:
@@ -1261,15 +1457,18 @@ def main() -> int:
             return run_check_only(
                 create_supabase_client(False),
                 args.season,
+                incremental=incremental,
             )
         if args.dry_run:
             return run_dry_run(
                 create_supabase_client(False),
                 args.season,
+                incremental=incremental,
             )
         return run_ingestion(
             create_supabase_client(True),
             args.season,
+            incremental=incremental,
         )
     except Exception as error:
         LOGGER.error("Ingesta abortada: %s", error)

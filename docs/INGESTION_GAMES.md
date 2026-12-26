@@ -9,6 +9,19 @@ de NBA Stats, mediante `NBAStatsHTTP` incluido en `nba_api`, y sincroniza
 La fuente primaria es `nba_api.stats.library.http.NBAStatsHTTP` con el endpoint
 `scheduleleaguev2`.
 
+### Ingesta incremental y temporada vigente
+
+El calendario se sincroniza de forma **incremental** por defecto (`--full`
+realiza la carga completa):
+
+- solo se procesan partidos de la **temporada vigente** de temporada regular,
+  playoffs y Cup (`002`/`004`/`006`). Pretemporada (`001`) y All-Star (`003`)
+  se excluyen;
+- si la fuente primaria no responde y se usa ESPN, solo se descargan los días
+  que pueden haber cambiado: la ventana reciente (`RECENT_WINDOW_DAYS`) y los
+  días de partidos pasados no terminados; los partidos futuros ya programados y
+  los días ya finalizados no se re-descargas.
+
 ### Reintentos y resiliencia
 
 `stats.nba.com` puede quedar colgado en runners de GitHub Actions y provocar

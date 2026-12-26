@@ -206,7 +206,7 @@ class EspnMatchingTests(unittest.TestCase):
 
 
 class EspnCatalogTests(unittest.TestCase):
-    def test_build_catalog_preserves_history_and_sets_active_team(self) -> None:
+    def test_build_catalog_returns_only_active_players(self) -> None:
         static_players = [
             {"id": 2544, "full_name": "LeBron James", "first_name": "LeBron", "last_name": "James"},
             {"id": 201939, "full_name": "Stephen Curry", "first_name": "Stephen", "last_name": "Curry"},
@@ -232,11 +232,24 @@ class EspnCatalogTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(active_ids, {2544, 201939, 101108})
         by_id = {p["id"]: p for p in players}
-        # Todo el catálogo histórico se conserva.
-        self.assertEqual(set(by_id), {2544, 201939, 101108, 999999})
-        self.assertTrue(by_id[2544]["_known"])
-        self.assertFalse(by_id[999999].get("active", False))
+        # Solo jugadores activos: el histórico 999999 NO aparece en la salida.
+        self.assertEqual(set(by_id), {2544, 201939, 101108})
+        self.assertNotIn(999999, by_id)
         self.assertEqual(by_id[2544]["team_abbreviation"], "LAL")
+
+    def test_historical_supabase_player_is_not_returned_or_processed(self) -> None:
+        existing = [
+            {"external_id": 1, "full_name": "Jugador Antiguo", "is_active": False},
+            {"external_id": 2, "full_name": "Jugador Actual", "is_active": True},
+        ]
+        players, active_ids, errors = build_espn_source_players(
+            [athlete("Jugador Actual", team="TOR")],
+            [{"id": 1, "full_name": "Jugador Antiguo"}, {"id": 2, "full_name": "Jugador Actual"}],
+            existing,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual([p["id"] for p in players], [2])
+        self.assertEqual(active_ids, {2})
 
     def test_build_catalog_keeps_existing_names_with_diacritics(self) -> None:
         static_players = [
@@ -365,48 +378,47 @@ class EspnFetchTests(unittest.TestCase):
 
 
 class PlayersSourceTests(unittest.TestCase):
-    def test_players_source_uses_primary_when_available(self) -> None:
+    def test_players_source_uses_espn_as_primary(self) -> None:
+        existing = [{"external_id": 1, "full_name": "Jugador", "is_active": True}]
         with mock.patch(
-            "ingest_players.source_players",
-            return_value=([{"id": 1, "full_name": "Jugador"}], {1}),
-        ) as primary, mock.patch("ingest_players._fetch_espn_players") as espn:
-            fetched = players_source()
+            "ingest_players._fetch_espn_players",
+            return_value=(
+                [{"id": 1, "full_name": "Jugador", "team_abbreviation": "TOR"}],
+                {1},
+                "espn",
+                [],
+            ),
+        ) as espn, mock.patch("ingest_players.source_players") as primary:
+            fetched = players_source(existing)
+        espn.assert_called_once_with(existing)
+        primary.assert_not_called()
+        self.assertEqual(fetched.source, "espn")
+        self.assertEqual(fetched.active_ids, {1})
+
+    def test_players_source_falls_back_to_stats_nba_on_espn_failure(self) -> None:
+        with mock.patch(
+            "ingest_players._fetch_espn_players",
+            side_effect=RuntimeError("ESPN no disponible"),
+        ):
+            with mock.patch(
+                "ingest_players.source_players",
+                return_value=([{"id": 1, "full_name": "Jugador"}], {1}),
+            ) as primary:
+                fetched = players_source()
         primary.assert_called_once_with()
-        espn.assert_not_called()
         self.assertEqual(fetched.source, "stats.nba.com")
         self.assertEqual(fetched.active_ids, {1})
 
-    def test_players_source_falls_back_to_espn_on_primary_timeout(self) -> None:
-        existing = [{"external_id": 1, "full_name": "Jugador", "is_active": True}]
+    def test_players_source_raises_when_both_sources_fail(self) -> None:
         with mock.patch(
-            "ingest_players.source_players",
-            side_effect=Exception("Read timed out. (read timeout=45.0)"),
+            "ingest_players._fetch_espn_players",
+            side_effect=RuntimeError("ESPN no disponible"),
         ):
             with mock.patch(
-                "ingest_players._fetch_espn_players",
-                return_value=(
-                    [{"id": 1, "full_name": "Jugador", "team_abbreviation": "TOR"}],
-                    {1},
-                    "espn",
-                    ["aviso de prueba"],
-                ),
-            ) as espn:
-                fetched = players_source(existing)
-        espn.assert_called_once_with(existing)
-        self.assertEqual(fetched.source, "espn")
-        self.assertEqual(fetched.active_ids, {1})
-        self.assertEqual(fetched.match_errors, ["aviso de prueba"])
-
-    def test_players_source_raises_when_espn_also_fails(self) -> None:
-        with mock.patch(
-            "ingest_players.source_players",
-            side_effect=Exception("Read timed out"),
-        ):
-            with mock.patch(
-                "ingest_players._fetch_espn_players",
-                side_effect=RuntimeError("ESPN no disponible"),
+                "ingest_players.source_players",
+                side_effect=Exception("Read timed out"),
             ):
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(Exception):
                     players_source()
 
 

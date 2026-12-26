@@ -14,6 +14,14 @@ Se utiliza `LeagueDashPlayerStats` de `nba_api` en dos modos:
 - `Totals`: totales de temporada;
 - `PerGame`: promedios por partido.
 
+Si `stats.nba.com` no responde (típico en GitHub Actions) y el tipo es
+`Regular Season`, se recalcula todo desde los datos reales ya almacenados en
+`player_game_stats` de la temporada vigente: solo partidos finalizados de
+temporada regular, solo jugadores activos y sin inventar valores. Los totales
+son la suma de los partidos jugados y los promedios son total/GP. El campo
+`metadata.source` del `ingestion_logs` indica `stats.nba.com` o
+`player_game_stats`.
+
 La fuente proporciona:
 
 - partidos jugados;

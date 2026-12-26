@@ -5,21 +5,26 @@ Este proceso descarga box scores reales desde `nba_api` y sincroniza
 
 ## Fuente
 
-Se utiliza `BoxScoreTraditionalV3` de `nba_api`.
+Se utiliza `BoxScoreTraditionalV3` de `nba_api` como fuente primaria. Si
+`stats.nba.com` falla o se cuelga (típico en GitHub Actions), se usa como
+respaldo el **boxscore público de ESPN** (`site.api.espn.com/.../summary`),
+que expone MIN, PTS, REB, AST, STL, BLK, TOV, OREB, DREB, FG/3PT/FT, PF, +/–,
+titularidad (`starter`) y DNP. Los atletas ESPN se emparejan por nombre
+normalizado con `players` de Supabase y se convierten al mismo formato interno,
+para pasar por la misma validación. Un atleta que no se pueda emparejar se
+omite (nunca se inventa un `personId`).
 
-La fuente devuelve, cuando están disponibles:
+### Ingesta incremental
 
-- puntos;
-- rebotes totales, ofensivos y defensivos;
-- asistencias;
-- robos;
-- bloqueos;
-- pérdidas;
-- minutos;
-- faltas personales;
-- tiros de campo anotados e intentados;
-- tiros libres anotados e intentados;
-- porcentajes de tiro de campo y tiros libres.
+Por defecto solo se procesan los **partidos finalizados de la temporada
+vigente que aún no tienen filas** en `player_game_stats` (se detectan leyendo
+los `game_id` existentes de la temporada). Los partidos ya almacenados no se
+vuelven a descargar. `--game-id` fuerza el reproceso de un partido concreto.
+
+Cuando la fuente primaria falla repetidamente en una ejecución, un *circuit
+breaker* pasa el resto de partidos directamente a ESPN (evita perder un
+timeout por partido). Los boxscores se procesan con un número moderado de
+hilos (`ESPN_MAX_WORKERS`).
 
 Los datos se relacionan con:
 
@@ -46,6 +51,7 @@ se conservan dentro de `raw_payload` sin modificar el esquema.
 
 El campo `started` no está disponible en `BoxScoreTraditionalV3`, por lo que
 se conserva el valor predeterminado de la tabla. No se inventa titularidad.
+En el respaldo ESPN sí se usa `starter` explícito cuando está presente.
 
 ## Estados y partidos
 

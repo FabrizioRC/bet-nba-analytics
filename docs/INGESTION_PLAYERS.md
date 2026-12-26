@@ -5,38 +5,20 @@ en Supabase mediante UPSERT por `external_id`.
 
 ## Fuente utilizada
 
-Se utiliza `nba_api.stats.static.players`:
+La fuente es `nba_api.stats.static.players` (solo como índice de nombres/IDs)
+y los **rosters públicos de ESPN** de los 30 equipos actuales (fuente principal,
+porque `stats.nba.com` se cuelga en GitHub Actions). `CommonAllPlayers` de
+`stats.nba.com` queda como respaldo si ESPN falla.
 
-- `get_players()` obtiene el catálogo histórico completo incluido por
-  `nba_api`.
+### Solo jugadores activos actuales
 
-Para el equipo actual se consulta `CommonAllPlayers` de la temporada actual.
-El catálogo estático aporta el historial completo y `CommonAllPlayers`
-aporta los jugadores activos, su estado y su `TEAM_ID` externo.
-
-### Reintentos y resiliencia
-
-`stats.nba.com` puede quedar colgado en runners de GitHub Actions y provocar
-`Read timed out`. La petición usa timeouts explícitos (conexión 15 s y lectura
-45 s) y hasta 3 intentos con backoff exponencial mediante `retry`.
-
-### Fuente de respaldo alternativa: rosters públicos de ESPN
-
-Si `CommonAllPlayers` agota los reintentos (por ejemplo, `Read timed out`),
-se usan los rosters públicos de ESPN, accesibles desde GitHub Actions sin
-claves:
-
-- `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams`
-- `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{id}/roster`
-
-ESPN publica un roster por cada uno de los 30 equipos (~530 jugadores) con
-nombre, equipo, posición, altura y peso. La descarga de los 30 rosters se
-hace en paralelo con una sesión `requests` por petición, timeout de 15 s de
-conexión y 25 s de lectura, y hasta 4 intentos con backoff. Si un roster falla
-tras los reintentos concurrentes, se reintenta secuencialmente; si finalmente
-ningún roster se puede descargar, o el total de jugadores activos es inferior
-a un mínimo razonable (300), el proceso falla en lugar de escribir un
-catálogo parcial.
+La ingesta procesa **únicamente los ~530 jugadores activos** que aparecen en
+los rosters ESPN de los 30 equipos: no se descarga ni se reprocesa el catálogo
+histórico completo (5.200+ jugadores). Los jugadores históricos permanecen en
+`players` con `is_active=false` y no se borran; los que estaban activos y ya no
+aparecen en ningún roster se marcan `is_active=false` y se les quita el equipo
+(`deactivate_stale_active_players`). También se guarda la posición real de
+ESPN en `players.position`.
 
 ESPN **no publica el `personId` oficial de NBA**, así que el emparejamiento se
 hace de forma verificable por nombre normalizado contra los IDs ya conocidos
