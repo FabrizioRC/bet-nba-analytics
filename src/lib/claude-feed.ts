@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createClient } from "@/lib/server";
+import {
+  assessInjuryNote,
+  availabilityLabel,
+  RELIABILITY_CONFIRMED,
+  type InjuryAssessment,
+} from "@/lib/injury-assessment";
 
 /**
  * Fuente pública de Claude en vivo: misma forma que `public/datos.json`
@@ -8,7 +14,7 @@ import { createClient } from "@/lib/server";
  * momento de la petición. `/api/datos` y `/api/resumen` la exponen.
  */
 
-export const CLAUDE_FEED_SCHEMA_VERSION = "2.0";
+export const CLAUDE_FEED_SCHEMA_VERSION = "2.1";
 export const CLAUDE_FEED_RECENT_GAMES = 15;
 const NBA_TIME_ZONE = "America/New_York";
 
@@ -91,6 +97,8 @@ type InjurySnapshotRow = {
   reason: string | null;
   source: string;
   source_url: string | null;
+  /** Fecha real de la nota según ESPN (`raw_payload.date`); null si ESPN no la envía. */
+  note_published_at?: string | null;
 };
 
 type StandingRow = {
@@ -122,6 +130,8 @@ type OddsContext = {
 export type ClaudeGameLog = {
   game_id: string;
   date: string | null;
+  /** Equipo con el que el jugador disputó ESE partido (null si no hay dato verificable). */
+  team: string | null;
   opponent: string | null;
   home: boolean | null;
   result: string | null;
@@ -167,6 +177,7 @@ export type ClaudeFeed = {
     reason: string | null;
     updated_at: string | null;
     source: string;
+    assessment: InjuryAssessment;
   }>;
   players: Array<Record<string, unknown>>;
   teams: Array<Record<string, unknown>>;
@@ -630,7 +641,7 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
       const result = await supabase
         .from("injury_snapshots")
-        .select("player_id,team_id,snapshot_at,status,designation,reason,source,source_url")
+        .select("player_id,team_id,snapshot_at,status,designation,reason,source,source_url,note_published_at:raw_payload->>date")
         .gte("snapshot_at", cutoff)
         .order("snapshot_at", { ascending: false })
         .range(from, Math.min(to, 999));
@@ -723,10 +734,12 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
   for (const row of finishedStats) {
     const game = finishedById.get(row.game_id);
     if (!game) continue;
-    const isHome = row.team_id === game.home_team_id;
-    const opponentId = isHome ? game.away_team_id : game.home_team_id;
-    const teamScore = isHome ? game.home_score : game.away_score;
-    const opponentScore = isHome ? game.away_score : game.home_score;
+    // Si el equipo del jugador no coincide con ninguno de los dos del partido no se
+    // sabe la localía, el rival ni el resultado: no se adivinan.
+    const isHome: boolean | null = row.team_id === game.home_team_id ? true : row.team_id === game.away_team_id ? false : null;
+    const opponentId = isHome === null ? null : isHome ? game.away_team_id : game.home_team_id;
+    const teamScore = isHome === null ? null : isHome ? game.home_score : game.away_score;
+    const opponentScore = isHome === null ? null : isHome ? game.away_score : game.home_score;
     const result = teamScore !== null && opponentScore !== null ? (teamScore > opponentScore ? "W" : teamScore < opponentScore ? "L" : null) : null;
     const values = marketValues(row);
     const minutes = numberOrNull(row.minutes);
@@ -734,7 +747,8 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
     const entry: ClaudeGameLog = {
       game_id: game.external_id,
       date: game.game_date?.slice(0, 10) ?? null,
-      opponent: teamsById.get(opponentId)?.abbreviation ?? null,
+      team: teamsById.get(row.team_id ?? "")?.abbreviation ?? null,
+      opponent: opponentId ? (teamsById.get(opponentId)?.abbreviation ?? null) : null,
       home: isHome,
       result,
       started: row.started,
@@ -803,18 +817,44 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       existing.previous_status = row.status;
     }
   }
+  // Rival de cada equipo en la jornada (cualquier estado) y catálogo para detectar rivales en las notas.
+  const dayOpponents = new Map<string, string>();
+  for (const game of gameRows) {
+    const away = teamsById.get(game.away_team_id)?.abbreviation;
+    const home = teamsById.get(game.home_team_id)?.abbreviation;
+    if (away && home) {
+      dayOpponents.set(away, home);
+      dayOpponents.set(home, away);
+    }
+  }
+  const teamsIndex = [...teamsById.values()];
+  const assess = (row: InjurySnapshotRow, teamAbbreviation: string | null, opponent: string | null): InjuryAssessment =>
+    assessInjuryNote({
+      status: row.status,
+      reason: row.reason,
+      now_utc: now.toISOString(),
+      note_published_at: row.note_published_at ?? null,
+      game_day: jornadaDay,
+      team_abbreviation: teamAbbreviation,
+      upcoming_opponent: opponent,
+      teams: teamsIndex,
+    });
   const injuryReports = [...latestInjuryByPlayer.values()]
     .filter((row) => !isAvailableStatus(row.status))
-    .map((row) => ({
-      name: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-      player_id: playersById.get(row.player_id)?.external_id ?? null,
-      team: teamsById.get(row.team_id ?? "")?.abbreviation ?? null,
-      status: row.status,
-      detail: describeStatus(row.status),
-      reason: row.reason,
-      updated_at: row.snapshot_at,
-      source: row.source,
-    }))
+    .map((row) => {
+      const teamAbbreviation = teamsById.get(row.team_id ?? "")?.abbreviation ?? null;
+      return {
+        name: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
+        player_id: playersById.get(row.player_id)?.external_id ?? null,
+        team: teamAbbreviation,
+        status: row.status,
+        detail: describeStatus(row.status),
+        reason: row.reason,
+        updated_at: row.snapshot_at,
+        source: row.source,
+        assessment: assess(row, teamAbbreviation, teamAbbreviation ? (dayOpponents.get(teamAbbreviation) ?? null) : null),
+      };
+    })
     .sort((left, right) => (left.team ?? "").localeCompare(right.team ?? "") || (left.name ?? "").localeCompare(right.name ?? ""));
 
   // Próximo partido por equipo.
@@ -861,7 +901,6 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
         player_id: player.external_id,
         name: player.full_name,
         position: player.position ?? profiles.get(String(player.external_id))?.position ?? null,
-        profile: profiles.get(String(player.external_id))?.profile ?? null,
         team: { team_id: team.external_id, name: team.name, abbreviation: team.abbreviation },
         opponent: matchup?.opponent
           ? { team_id: matchup.opponent.external_id, name: matchup.opponent.name, abbreviation: matchup.opponent.abbreviation }
@@ -870,9 +909,15 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
         game_id: matchup?.game.external_id ?? null,
         plays_today: Boolean(matchup),
         availability: injury
-          ? {
+          ? (() => {
+            const assessment = isAvailableStatus(injury.status)
+              ? null
+              : assess(injury, team.abbreviation, dayOpponents.get(team.abbreviation) ?? null);
+            return {
             status: injury.status,
             available: isAvailableStatus(injury.status),
+            // true/false solo si la nota se contrastó y es vigente y coherente; si no, null.
+            available_confirmed: assessment === null ? true : assessment.reliability === RELIABILITY_CONFIRMED && !isAvailableStatus(injury.status) ? false : null,
             detail: describeStatus(injury.status),
             designation: injury.designation,
             reason: injury.reason,
@@ -880,8 +925,10 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
             source_url: injury.source_url,
             updated_at: injury.snapshot_at,
             previous_status: injury.previous_status,
-          }
-          : { status: "unknown", available: null, detail: "Sin reporte de lesiones", source: null, updated_at: null, previous_status: null },
+            assessment,
+            };
+          })()
+          : { status: "unknown", available: null, available_confirmed: null, detail: "Sin reporte de lesiones", source: null, updated_at: null, previous_status: null, assessment: null },
         season: {
           ...seasonValues,
           PRA: total(seasonValues.points, seasonValues.rebounds, seasonValues.assists),
@@ -1036,8 +1083,14 @@ export function buildClaudeSummary(data: ClaudeFeed): string {
   }
   lines.push("", "LESIONES / DISPONIBILIDAD (último reporte por jugador)");
   if (!data.injuries.length) lines.push("- Sin lesiones reportadas.");
+  lines.push(
+    "Fiabilidad de cada nota: confirmado = estado y texto coinciden y la nota es vigente; incierto = contradicción, nota sin fecha verificable o texto de recuperación; desactualizado = la nota habla de otro día/rival o es antigua.",
+  );
   for (const injury of data.injuries) {
-    lines.push(`- ${injury.name} (${injury.team ?? "—"}) | ${injury.detail} | ${injury.reason ?? "sin motivo"} | ${injury.updated_at ?? "sin hora"}`);
+    const reasons = injury.assessment.reasons.join(", ");
+    lines.push(
+      `- ${injury.name} (${injury.team ?? "—"}) | ${injury.detail} | ${injury.reason ?? "sin motivo"} | snapshot ${injury.updated_at ?? "sin hora"} | nota publicada: ${injury.assessment.note_published_at ?? "fecha n/d"} | fiabilidad: ${injury.assessment.reliability}${reasons ? ` (${reasons})` : ""}`,
+    );
   }
   lines.push("", "JUGADORES — TEMPORADA, ÚLTIMOS 5/10/15 Y PARTIDO A PARTIDO (últimos 15)");
   for (const player of data.players) {
@@ -1045,18 +1098,19 @@ export function buildClaudeSummary(data: ClaudeFeed): string {
     const opponent = (player.opponent as { abbreviation?: string } | null)?.abbreviation ?? "—";
     const home = player.home as boolean | null;
     const side = home === true ? "local" : home === false ? "visitante" : "localía n/d";
-    const availability = (player.availability as { detail?: string } | undefined)?.detail ?? "desconocido";
+    const availabilityData = player.availability as { detail?: string; assessment?: InjuryAssessment | null } | undefined;
+    const availability = availabilityLabel(availabilityData?.detail, availabilityData?.assessment);
     lines.push(
       `- ${String(player.name)} | ${team} vs ${opponent} (${side}) | ${availability} | Temporada ${summarizeTriple(player.season as Record<string, unknown>)} PTS/REB/AST | 5J ${summarizeTriple(player.last_5 as Record<string, unknown> | null)} | 10J ${summarizeTriple(player.last_10 as Record<string, unknown> | null)} | 15J ${summarizeTriple(player.last_15 as Record<string, unknown> | null)}`,
     );
     for (const game of (player.last_15_games as ClaudeGameLog[] | undefined) ?? []) {
       if (game.did_not_play) {
-        lines.push(`    ${game.date} vs ${game.opponent ?? "?"} | NO JUGÓ`);
+        lines.push(`    ${game.date} [${game.team ?? "?"}] vs ${game.opponent ?? "?"} | NO JUGÓ`);
         continue;
       }
       const location = game.home === true ? "L" : game.home === false ? "V" : "-";
       lines.push(
-        `    ${game.date} vs ${game.opponent ?? "?"} (${location}) | ${game.started ? "TITULAR" : "SUPLENTE"} | MIN ${game.minutes} | PTS ${game.points} REB ${game.rebounds} AST ${game.assists} | STL ${game.steals} BLK ${game.blocks} TOV ${game.turnovers} | PRA ${game.PRA} PR ${game.PR} PA ${game.PA} RA ${game.RA}`,
+        `    ${game.date} [${game.team ?? "?"}] vs ${game.opponent ?? "?"} (${location}) | ${game.started ? "TITULAR" : "SUPLENTE"} | MIN ${game.minutes} | PTS ${game.points} REB ${game.rebounds} AST ${game.assists} | STL ${game.steals} BLK ${game.blocks} TOV ${game.turnovers} | PRA ${game.PRA} PR ${game.PR} PA ${game.PA} RA ${game.RA}`,
       );
     }
   }

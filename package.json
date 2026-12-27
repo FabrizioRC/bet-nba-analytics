@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test:ts": "node --test tests/injury-assessment.test.ts",
+    "test:py": "python -m unittest discover -s tests -p \"test_*.py\"",
+    "test": "npm run test:py && npm run test:ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

@@ -53,6 +53,9 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt
 
+      - name: Ejecutar pruebas de los scripts
+        run: python -m unittest discover -s tests -p "test_*.py"
+
       - name: Calcular temporada actual
         id: temporada
         run: |
@@ -127,6 +130,19 @@ jobs:
           assert data["teams"], "sin equipos"
           with_log = [p for p in data["players"] if p.get("last_15_games")]
           assert with_log, "ningún jugador tiene log de últimos 15 partidos"
+          assert all("profile" not in p for p in data["players"]), "datos.json no debe incluir profile (vive en jugadores_perfil.json)"
+          assert all("team" in g for p in with_log for g in p["last_15_games"]), "hay partidos del historial sin campo team"
+          assert all("assessment" in i for i in data["injuries"]), "hay lesiones sin evaluación de fiabilidad"
+          profiles = json.loads(Path("public/jugadores_perfil.json").read_text(encoding="utf-8"))
+          invalid = {"", "nan", "none", "null"}
+          bad = [
+              (pid, field)
+              for pid, entry in profiles.items()
+              for field, value in (entry.get("profile") or {}).items()
+              if isinstance(value, str) and value.strip().lower() in invalid
+          ]
+          assert not bad, f"jugadores_perfil.json tiene valores inválidos: {bad[:5]}"
+          assert {str(p["player_id"]) for p in data["players"]} <= set(profiles), "faltan perfiles de jugadores"
           with_odds = [g for g in data["games"] if (g.get("context") or {}).get("spread") is not None]
           print(
               f"OK fecha={data['date']} partidos={len(data['games'])} "
