@@ -77,7 +77,21 @@ export function GamesDashboard({ data }: { data: GamesData }) {
     filtered[0] ??
     null;
   const selectedStats = selected
-    ? data.playerStats.filter((row) => row.game_id === selected.id)
+    ? (() => {
+        // Solo jugadores de este partido, con team_id local/visitante y sin
+        // duplicados por jugador. El equipo es el del partido (team_id del
+        // stat), nunca el equipo actual del jugador.
+        const seen = new Set<string>();
+        return data.playerStats.filter((row) => {
+          if (row.game_id !== selected.id) return false;
+          if (row.team_id !== selected.away_team_id && row.team_id !== selected.home_team_id) {
+            return false;
+          }
+          if (seen.has(row.player_id)) return false;
+          seen.add(row.player_id);
+          return true;
+        });
+      })()
     : [];
 
   return (
@@ -257,6 +271,7 @@ export function GamesDashboard({ data }: { data: GamesData }) {
                   <thead className="text-gray-500">
                     <tr>
                       <th className="p-2">JUGADOR</th>
+                      <th className="p-2">EQUIPO</th>
                       <th className="p-2">MIN</th>
                       <th className="p-2">PTS</th>
                       <th className="p-2">REB</th>
@@ -269,6 +284,20 @@ export function GamesDashboard({ data }: { data: GamesData }) {
                     {selectedStats.map((row) => (
                       <tr key={`${row.game_id}-${row.player_id}`} className="border-t border-white/10">
                         <td className="p-2 font-semibold">{row.playerName}</td>
+                        <td className="p-2">
+                          <span
+                            className={
+                              row.team_id === selected.home_team_id
+                                ? "text-orange-300"
+                                : "text-sky-300"
+                            }
+                          >
+                            {row.teamAbbreviation}
+                          </span>
+                          <span className="ml-1 text-[10px] text-gray-500">
+                            {row.team_id === selected.home_team_id ? "Local" : "Visita"}
+                          </span>
+                        </td>
                         <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
                         <td className="p-2">{row.points ?? "—"}</td>
                         <td className="p-2">{row.rebounds ?? "—"}</td>

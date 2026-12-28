@@ -1,4 +1,7 @@
 import { createClient } from "@/lib/server";
+import {
+  buildGamePlayerStats,
+} from "@/lib/game-stats";
 
 type PageResult<T> = {
   data: T[] | null;
@@ -124,6 +127,10 @@ export type PlatformGame = GameRow & {
 };
 export type PlatformGameStat = PlayerGameStatRow & {
   playerName: string;
+  /** Equipo con el que jugó ese partido (de player_game_stats.team_id, nunca players.team_id). */
+  teamName: string;
+  teamAbbreviation: string;
+  isHomeTeam: boolean;
   gameDate?: string;
 };
 
@@ -435,7 +442,6 @@ export async function loadGamesData(): Promise<GamesData> {
       const result = await supabase
         .from("players")
         .select("id,external_id,full_name,first_name,last_name,team_id,position,is_active")
-        .eq("is_active", true)
         .order("id")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
@@ -457,10 +463,13 @@ export async function loadGamesData(): Promise<GamesData> {
 
   const teamsById = new Map(teams.map((team) => [team.id, team]));
   const playersById = new Map(players.map((player) => [player.id, player]));
-  const playerStats = gameStats.map((row) => ({
-    ...row,
-    playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-  }));
+
+  // IMPORTANTE: el cruce partido↔jugador↔equipo se hace por ids
+  // (game_id / player_id / team_id). El equipo del jugador en un partido es
+  // SIEMPRE player_game_stats.team_id; players.team_id (plantilla actual) no
+  // se usa como equipo histórico.
+  const { statsByGame } = buildGamePlayerStats(games, gameStats, playersById, teamsById);
+  const playerStats: PlatformGameStat[] = [...statsByGame.values()].flat();
 
   return {
     games: games.map((game) => ({
@@ -484,7 +493,6 @@ export async function loadPlayersData(): Promise<PlayersData> {
         .select(
           "id,external_id,full_name,first_name,last_name,team_id,position,is_active",
         )
-        .eq("is_active", true)
         .order("full_name")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
@@ -547,16 +555,17 @@ export async function loadPlayersData(): Promise<PlayersData> {
     }),
   ]);
 
+  const teamsById = new Map(teams.map((team) => [team.id, team]));
   const playersById = new Map(players.map((player) => [player.id, player]));
   const gamesById = new Map(games.map((game) => [game.id, game]));
+  const { statsByGame } = buildGamePlayerStats(games, gameStats, playersById, teamsById);
   return {
     players,
     teams,
     seasons: [...new Set(seasonStats.map((row) => row.season))].sort().reverse(),
     seasonStats,
-    gameStats: gameStats.map((row) => ({
+    gameStats: [...statsByGame.values()].flat().map((row) => ({
       ...row,
-      playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
       gameDate: gamesById.get(row.game_id)?.game_date,
     })),
     injurySnapshots,
@@ -621,7 +630,6 @@ export async function loadTeamsData(): Promise<TeamsData> {
         .select(
           "id,external_id,full_name,first_name,last_name,team_id,position,is_active",
         )
-        .eq("is_active", true)
         .order("full_name")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
@@ -665,6 +673,7 @@ export async function loadTeamsData(): Promise<TeamsData> {
   ]);
   const teamsById = new Map(teams.map((team) => [team.id, team]));
   const playersById = new Map(players.map((player) => [player.id, player]));
+  const { statsByGame } = buildGamePlayerStats(games, playerStats, playersById, teamsById);
   return {
     teams,
     players,
@@ -673,10 +682,7 @@ export async function loadTeamsData(): Promise<TeamsData> {
       awayTeam: teamsById.get(game.away_team_id) ?? null,
       homeTeam: teamsById.get(game.home_team_id) ?? null,
     })),
-    playerStats: playerStats.map((row) => ({
-      ...row,
-      playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-    })),
+    playerStats: [...statsByGame.values()].flat(),
     injurySnapshots,
   };
 }

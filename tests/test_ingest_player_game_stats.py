@@ -117,6 +117,60 @@ class IngestPlayerGameStatsTests(unittest.TestCase):
         self.assertIn("no existe en players", error)
         self.assertTrue(error.startswith("SKIP_MISSING_PLAYER"))
 
+    def test_team_outside_game_is_rejected(self) -> None:
+        # La fuente indica que el partido es ATL (local) vs BOS (visitante).
+        stat = source_stat()
+        stat["teamId"] = 1610612738  # BOS (visitante) -> permitido
+        stat["homeTeamId"] = 1610612737
+        stat["awayTeamId"] = 1610612738
+        row, error = validate_player_game_stat(
+            stat,
+            game(),
+            {203500: "player-uuid"},
+            {1610612737: "atl-uuid", 1610612738: "bos-uuid"},
+            "2026-12-23T23:30:00+00:00",
+        )
+        self.assertIsNone(error)
+        self.assertIsNotNone(row)
+
+        # teamId de un tercer equipo (LAL) no puede aparecer en ATL vs BOS.
+        invader = source_stat()
+        invader["teamId"] = 1610612747  # LAL
+        invader["homeTeamId"] = 1610612737
+        invader["awayTeamId"] = 1610612738
+        row, error = validate_player_game_stat(
+            invader,
+            game(),
+            {203500: "player-uuid"},
+            {1610612737: "atl-uuid", 1610612738: "bos-uuid", 1610612747: "lal-uuid"},
+            "2026-12-23T23:30:00+00:00",
+        )
+        self.assertIsNone(row)
+        self.assertIn("no es local", error)
+
+    def test_team_from_other_game_does_not_leak_into_selected_game(self) -> None:
+        # Construye las filas de un partido con un invasor y comprueba que solo
+        # quedan los jugadores cuyo equipo pertenece al partido.
+        base = source_stat()
+        base["homeTeamId"] = 1610612737
+        base["awayTeamId"] = 1610612738
+        invader = source_stat()
+        invader["personId"] = 1627741  # Buddy Hield
+        invader["teamId"] = 1610612747  # LAL, equipo que no juega
+        invader["homeTeamId"] = 1610612737
+        invader["awayTeamId"] = 1610612738
+        rows, errors, skipped = build_player_game_stats_rows(
+            game(),
+            [base, invader],
+            {203500: "player-uuid", 1627741: "hield-uuid"},
+            {1610612737: "atl-uuid", 1610612738: "bos-uuid", 1610612747: "lal-uuid"},
+            "2026-12-23T23:30:00+00:00",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["player_id"], "player-uuid")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("no es local", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -168,6 +168,7 @@ def espn_boxscore_player_stats(
     players_by_name: Mapping[str, list[int]],
     teams_by_external_id: Mapping[int, str],
     team_abbreviation_to_external: Mapping[str, int],
+    players_team_by_external_id: Mapping[int, str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Convierte el boxscore de ESPN al formato interno de `player_stats`.
 
@@ -261,6 +262,22 @@ def espn_boxscore_player_stats(
             person_id: int | None = None
             if len(candidates) == 1:
                 person_id = candidates[0]
+            elif len(candidates) > 1:
+                # Homónimos (p. ej. dos "Brandon Williams"): se desempata por la
+                # plantilla actual del jugador (pista), SOLO si exactamente uno
+                # de los candidatos pertenece al equipo que figura en esta
+                # fila del boxscore. Si no hay un único candidato, no se elige.
+                team_internal_id = team_abbr_to_internal.get(abbreviation)
+                if team_internal_id and players_team_by_external_id:
+                    matching = [
+                        candidate
+                        for candidate in candidates
+                        if players_team_by_external_id.get(candidate)
+                        and str(players_team_by_external_id.get(candidate))
+                        == str(team_internal_id)
+                    ]
+                    if len(matching) == 1:
+                        person_id = matching[0]
             rows.append(
                 {
                     "gameId": None,  # se rellena en el llamador con el gameId de Supabase
@@ -346,6 +363,29 @@ def validate_player_game_stat(
 
     player_id = players_by_external_id.get(player_external_id)
     team_id = teams_by_external_id.get(team_external_id)
+
+    # Gate de integridad partido-jugador-equipo: la fuente provee los dos
+    # equipos del partido (homeTeamId/awayTeamId en BoxScoreTraditionalV3).
+    # Si el teamId del jugador no es local ni visitante, la fila es inválida:
+    # se rechaza, nunca se reasigna al equipo actual del jugador.
+    home_team_external = source_stat.get("homeTeamId")
+    away_team_external = source_stat.get("awayTeamId")
+    if home_team_external not in (None, "") and away_team_external not in (None, ""):
+        try:
+            allowed_team_externals = (
+                int(home_team_external),
+                int(away_team_external),
+            )
+        except (TypeError, ValueError):
+            allowed_team_externals = ()
+        if allowed_team_externals and team_external_id not in allowed_team_externals:
+            return (
+                None,
+                f"Partido {game_external_id}: teamId {team_external_id} no es "
+                f"local ({home_team_external}) ni visitante ({away_team_external}) "
+                f"del jugador {player_external_id}",
+            )
+
     if player_id is None:
         return (
             None,
@@ -642,6 +682,8 @@ class _EspnMatchContext:
         # Todos los jugadores (activos + históricos) para buscar por nombre,
         # aunque solo se guardarán filas de los que existan en players.
         self.players_by_name: dict[str, list[int]] = defaultdict(list)
+        # external_id -> team_id interno actual (solo pista para desempatar homónimos).
+        self.players_team_by_external_id: dict[int, str | None] = {}
         self.players_by_id: dict[str, int] = {}
         start = 0
         while True:
@@ -650,7 +692,7 @@ class _EspnMatchContext:
             def request() -> Any:
                 return (
                     client.table("players")
-                    .select("id,external_id,full_name")
+                    .select("id,external_id,full_name,team_id")
                     .order("external_id")
                     .range(start, end)
                     .execute()
@@ -663,6 +705,9 @@ class _EspnMatchContext:
             for row in page:
                 external_id = int(row["external_id"])
                 self.players_by_id[str(row["id"])] = external_id
+                self.players_team_by_external_id[external_id] = (
+                    str(row["team_id"]) if row.get("team_id") else None
+                )
                 self.players_by_name[_normalize_name(row["full_name"])].append(
                     external_id
                 )
@@ -808,6 +853,7 @@ def fetch_game_stats_with_fallback(
         espn_context.players_by_name,
         teams_by_external_id,
         espn_context.team_abbreviation_to_external,
+        espn_context.players_team_by_external_id,
     )
     for row in stats:
         row["gameId"] = game_external_id
@@ -1042,7 +1088,7 @@ def run_dry_run(
             time.sleep(request_delay)
 
     LOGGER.info(
-        "Dry-run: partidos=%s, fuentes=%s, filas_validas=%s, "
+        "Dry-run: partidos=%s, fuentes=%s, filas_fuente=%s, filas_validas=%s, "
         "errores=%s, omitidos_jugador_no_existente=%s",
         len(games),
         dict(source_counts),
