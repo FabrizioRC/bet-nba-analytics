@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test:ts": "node --test tests/injury-assessment.test.ts tests/game-stats.test.ts tests/date-time.test.ts tests/trends-pure.test.ts tests/matchup-history.test.ts",
+    "test:ts": "node --test tests/injury-assessment.test.ts tests/game-stats.test.ts tests/date-time.test.ts tests/trends-pure.test.ts tests/matchup-history.test.ts tests/players-catalog.test.ts",
     "test:py": "python -m unittest discover -s tests -p \"test_*.py\"",
     "test": "npm run test:py && npm run test:ts"
   },

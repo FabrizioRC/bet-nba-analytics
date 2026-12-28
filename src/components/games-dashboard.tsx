@@ -8,6 +8,7 @@ import {
   peruDateKeyFromInstant,
   peruTodayDate,
 } from "@/lib/date-time";
+import { groupResolvedGameStatsByTeam } from "@/lib/game-stats";
 
 function statusLabel(status: PlatformGame["status"]): string {
   const labels: Record<PlatformGame["status"], string> = {
@@ -31,6 +32,62 @@ function statusClass(status: PlatformGame["status"]): string {
     return "text-blue-300";
   }
   return "text-gray-400";
+}
+
+function TeamBoxscoreTable({
+  title,
+  sideLabel,
+  rows,
+}: {
+  title: string;
+  sideLabel: string;
+  rows: GamesData["playerStats"];
+}) {
+  return (
+    <div className="rounded-xl border border-white/10 bg-[#0b0f18] p-3 sm:p-4">
+      <p className="text-[10px] font-semibold uppercase tracking-widest text-orange-400">
+        {sideLabel}
+      </p>
+      <h4 className="mt-1 text-base font-black">{title}</h4>
+      {rows.length === 0 ? (
+        <p className="mt-3 text-xs text-gray-500">
+          Sin registros estadísticos para este equipo en el partido.
+        </p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[480px] text-left text-xs">
+            <thead className="text-gray-500">
+              <tr>
+                <th className="p-2">JUGADOR</th>
+                <th className="p-2">MIN</th>
+                <th className="p-2">PTS</th>
+                <th className="p-2">REB</th>
+                <th className="p-2">AST</th>
+                <th className="p-2">STL</th>
+                <th className="p-2">BLK</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={`${row.game_id}-${row.player_id}`}
+                  className="border-t border-white/10"
+                >
+                  <td className="p-2 font-semibold">{row.playerName}</td>
+                  <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
+                  <td className="p-2">{row.points ?? "—"}</td>
+                  <td className="p-2">{row.rebounds ?? "—"}</td>
+                  <td className="p-2">{row.assists ?? "—"}</td>
+                  <td className="p-2">{row.steals ?? "—"}</td>
+                  <td className="p-2">{row.blocks ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function GamesDashboard({ data }: { data: GamesData }) {
@@ -78,22 +135,11 @@ export function GamesDashboard({ data }: { data: GamesData }) {
     filtered[0] ??
     null;
   const selectedStats = selected
-    ? (() => {
-        // Solo jugadores de este partido, con team_id local/visitante y sin
-        // duplicados por jugador. El equipo es el del partido (team_id del
-        // stat), nunca el equipo actual del jugador.
-        const seen = new Set<string>();
-        return data.playerStats.filter((row) => {
-          if (row.game_id !== selected.id) return false;
-          if (row.team_id !== selected.away_team_id && row.team_id !== selected.home_team_id) {
-            return false;
-          }
-          if (seen.has(row.player_id)) return false;
-          seen.add(row.player_id);
-          return true;
-        });
-      })()
+    ? data.playerStats.filter((row) => row.game_id === selected.id)
     : [];
+  const boxscore = selected
+    ? groupResolvedGameStatsByTeam(selected, selectedStats)
+    : null;
 
   return (
     <div className="space-y-6 p-6 md:p-10">
@@ -261,54 +307,23 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               </p>
             ) : null}
 
-            <h3 className="mt-6 text-sm font-bold">Estadísticas individuales</h3>
-            {selectedStats.length === 0 ? (
+            <h3 className="mt-6 text-sm font-bold">Boxscore por equipo</h3>
+            {!boxscore || boxscore.home.rows.length + boxscore.away.rows.length === 0 ? (
               <p className="mt-3 text-sm text-gray-500">
                 No hay estadísticas individuales para este partido.
               </p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full min-w-[620px] text-left text-xs">
-                  <thead className="text-gray-500">
-                    <tr>
-                      <th className="p-2">JUGADOR</th>
-                      <th className="p-2">EQUIPO</th>
-                      <th className="p-2">MIN</th>
-                      <th className="p-2">PTS</th>
-                      <th className="p-2">REB</th>
-                      <th className="p-2">AST</th>
-                      <th className="p-2">STL</th>
-                      <th className="p-2">BLK</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {selectedStats.map((row) => (
-                      <tr key={`${row.game_id}-${row.player_id}`} className="border-t border-white/10">
-                        <td className="p-2 font-semibold">{row.playerName}</td>
-                        <td className="p-2">
-                          <span
-                            className={
-                              row.team_id === selected.home_team_id
-                                ? "text-orange-300"
-                                : "text-sky-300"
-                            }
-                          >
-                            {row.teamAbbreviation}
-                          </span>
-                          <span className="ml-1 text-[10px] text-gray-500">
-                            {row.team_id === selected.home_team_id ? "Local" : "Visita"}
-                          </span>
-                        </td>
-                        <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
-                        <td className="p-2">{row.points ?? "—"}</td>
-                        <td className="p-2">{row.rebounds ?? "—"}</td>
-                        <td className="p-2">{row.assists ?? "—"}</td>
-                        <td className="p-2">{row.steals ?? "—"}</td>
-                        <td className="p-2">{row.blocks ?? "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="mt-3 grid gap-6 xl:grid-cols-2">
+                <TeamBoxscoreTable
+                  title={boxscore.home.teamName}
+                  sideLabel="EQUIPO LOCAL"
+                  rows={boxscore.home.rows}
+                />
+                <TeamBoxscoreTable
+                  title={boxscore.away.teamName}
+                  sideLabel="EQUIPO VISITANTE"
+                  rows={boxscore.away.rows}
+                />
               </div>
             )}
           </section>

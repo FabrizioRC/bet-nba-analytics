@@ -133,6 +133,151 @@ export function selectGamePlayerStats<T extends GamePlayerStatInput>(
   return { rows, rejectedTeamMismatch, rejectedUnknownGame, rejectedDuplicates };
 }
 
+export type GameBoxscoreTeam<T extends GamePlayerStatInput> = {
+  teamId: string;
+  /** "home" = local, "away" = visitante */
+  side: "home" | "away";
+  rows: Array<GamePlayerStatOutput<T>>;
+};
+
+/**
+ * Separa el boxscore de un partido en dos bloques por equipo: local y
+ * visitante, usando `player_game_stats.team_id` y los `home_team_id` /
+ * `away_team_id` del partido.
+ *
+ * Reglas:
+ * - cada jugador pertenece exclusivamente al bloque de su `team_id`;
+ * - si un `team_id` no es el local ni el visitante, la fila se descarta (no
+ *   se reasigna a otro equipo);
+ * - sin duplicados de jugador dentro de un mismo partido (se conserva la
+ *   primera fila válida);
+ * - nunca usa `players.team_id` actual.
+ */
+export function splitGameStatsByTeam<T extends GamePlayerStatInput>(
+  game: GameTeamPair,
+  stats: T[],
+  playersById: Map<string, PlayerIdentity>,
+  teamsById: Map<string, TeamIdentity>,
+): {
+  home: GameBoxscoreTeam<T>;
+  away: GameBoxscoreTeam<T>;
+  rejectedTeamMismatch: number;
+  rejectedUnknownGame: number;
+  rejectedDuplicates: number;
+} {
+  const seen = new Set<string>();
+  let rejectedTeamMismatch = 0;
+  let rejectedUnknownGame = 0;
+  let rejectedDuplicates = 0;
+
+  const homeRows: Array<GamePlayerStatOutput<T>> = [];
+  const awayRows: Array<GamePlayerStatOutput<T>> = [];
+
+  for (const stat of stats) {
+    if (stat.game_id !== game.id) {
+      rejectedUnknownGame += 1;
+      continue;
+    }
+    if (!isResultTeamOfGame(stat.team_id, game)) {
+      rejectedTeamMismatch += 1;
+      continue;
+    }
+    if (seen.has(stat.player_id)) {
+      rejectedDuplicates += 1;
+      continue;
+    }
+    seen.add(stat.player_id);
+
+    const player = playersById.get(stat.player_id);
+    const team = teamsById.get(stat.team_id);
+    const row: GamePlayerStatOutput<T> = {
+      ...stat,
+      playerName: player?.full_name ?? UNKNOWN_PLAYER_NAME,
+      teamName: team?.name ?? UNKNOWN_TEAM_NAME,
+      teamAbbreviation: team?.abbreviation ?? UNKNOWN_TEAM_ABBREVIATION,
+      isHomeTeam: stat.team_id === game.home_team_id,
+    };
+    if (row.isHomeTeam) {
+      homeRows.push(row);
+    } else {
+      awayRows.push(row);
+    }
+  }
+
+  return {
+    home: { teamId: game.home_team_id, side: "home", rows: homeRows },
+    away: { teamId: game.away_team_id, side: "away", rows: awayRows },
+    rejectedTeamMismatch,
+    rejectedUnknownGame,
+    rejectedDuplicates,
+  };
+}
+
+export type ResolvedGameStat = {
+  game_id: string;
+  player_id: string;
+  team_id: string;
+  playerName: string;
+  teamName: string;
+  teamAbbreviation: string;
+};
+
+export type ResolvedBoxscoreBlock<T extends ResolvedGameStat> = {
+  teamId: string;
+  side: "home" | "away";
+  teamName: string;
+  teamAbbreviation: string;
+  rows: T[];
+};
+
+/**
+ * Separa filas de estadísticas YA resueltas (con playerName/teamName
+ * calculados) en dos bloques local/visitante para un partido concreto.
+ *
+ * Misma regla que `splitGameStatsByTeam`: dedupe por jugador y descarta filas
+ * cuyo `team_id` no sea el local ni el visitante (sin reasignar).
+ */
+export function groupResolvedGameStatsByTeam<T extends ResolvedGameStat>(
+  game: GameTeamPair & { homeTeam?: TeamIdentity | null; awayTeam?: TeamIdentity | null },
+  stats: T[],
+): {
+  home: ResolvedBoxscoreBlock<T>;
+  away: ResolvedBoxscoreBlock<T>;
+} {
+  const seen = new Set<string>();
+  const homeRows: T[] = [];
+  const awayRows: T[] = [];
+  for (const row of stats) {
+    if (row.game_id !== game.id) continue;
+    if (!isResultTeamOfGame(row.team_id, game)) continue;
+    if (seen.has(row.player_id)) continue;
+    seen.add(row.player_id);
+    if (row.team_id === game.home_team_id) {
+      homeRows.push(row);
+    } else {
+      awayRows.push(row);
+    }
+  }
+  return {
+    home: {
+      teamId: game.home_team_id,
+      side: "home",
+      teamName: game.homeTeam?.name ?? homeRows[0]?.teamName ?? "Equipo local",
+      teamAbbreviation:
+        game.homeTeam?.abbreviation ?? homeRows[0]?.teamAbbreviation ?? "—",
+      rows: homeRows,
+    },
+    away: {
+      teamId: game.away_team_id,
+      side: "away",
+      teamName: game.awayTeam?.name ?? awayRows[0]?.teamName ?? "Equipo visitante",
+      teamAbbreviation:
+        game.awayTeam?.abbreviation ?? awayRows[0]?.teamAbbreviation ?? "—",
+      rows: awayRows,
+    },
+  };
+}
+
 /**
  * Construye el índice de todos los stats cruzados con los dos equipos del
  * partido, para no depender de `players.team_id` (equipo actual) en ninguna

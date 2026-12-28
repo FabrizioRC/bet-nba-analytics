@@ -3,8 +3,10 @@ import test from "node:test";
 
 import {
   buildGamePlayerStats,
+  groupResolvedGameStatsByTeam,
   isResultTeamOfGame,
   selectGamePlayerStats,
+  splitGameStatsByTeam,
   verifyGameIntegrity,
   type GamePlayerStatInput,
   type PlayerIdentity,
@@ -162,4 +164,65 @@ test("verifyGameIntegrity detecta filas incoherentes", () => {
   const check = verifyGameIntegrity(game, bad);
   assert.equal(check.ok, false);
   assert.match(check.problems.join(" "), /no es local ni visitante/);
+});
+
+test("splitGameStatsByTeam separa local y visitante por team_id sin mezclar", () => {
+  const rows: GamePlayerStatInput[] = [
+    stat({ player_id: "giddey", team_id: "chi" }),
+    stat({ player_id: "claxton", team_id: "chi" }),
+    stat({ player_id: "robinson", team_id: "det" }),
+    // invasor: equipo fuera del partido -> se descarta, no se reasigna
+    stat({ player_id: "hield", team_id: "lal" }),
+    // duplicado del mismo jugador -> se conserva la primera
+    stat({ player_id: "robinson", team_id: "det", points: 99 }),
+    // game_id ajeno -> no entra
+    stat({ player_id: "other", team_id: "chi", game_id: "otro" }),
+  ];
+  const split = splitGameStatsByTeam(game, rows, players, teams);
+  assert.equal(split.home.side, "home");
+  assert.equal(split.home.teamId, "chi");
+  assert.equal(split.away.teamId, "det");
+  assert.deepEqual(split.home.rows.map((r) => r.player_id), ["giddey", "claxton"]);
+  assert.deepEqual(split.away.rows.map((r) => r.player_id), ["robinson"]);
+  assert.equal(split.home.rows.every((r) => r.team_id === "chi"), true);
+  assert.equal(split.away.rows.every((r) => r.team_id === "det"), true);
+  assert.equal(split.rejectedTeamMismatch, 1);
+  assert.equal(split.rejectedDuplicates, 1);
+  assert.equal(split.rejectedUnknownGame, 1);
+  // nombres y equipo resueltos
+  assert.equal(split.home.rows[0].playerName, "Josh Giddey");
+  assert.equal(split.home.rows[0].teamName, "Chicago Bulls");
+  assert.equal(split.away.rows[0].teamAbbreviation, "DET");
+});
+
+test("splitGameStatsByTeam no usa players.team_id actual (Hield jugó con CHI)", () => {
+  // Hield tiene team_id actual = lal, pero el stat dice chi -> va a local CHI.
+  const split = splitGameStatsByTeam(
+    game,
+    [stat({ player_id: "hield", team_id: "chi" })],
+    players,
+    teams,
+  );
+  assert.deepEqual(split.home.rows.map((r) => r.player_id), ["hield"]);
+  assert.equal(split.away.rows.length, 0);
+});
+
+test("groupResolvedGameStatsByTeam separa filas ya resueltas por team_id y deduplica", () => {
+  const resolved = [
+    { game_id: game.id, player_id: "p1", team_id: "chi", playerName: "A", teamName: "Chicago Bulls", teamAbbreviation: "CHI" },
+    { game_id: game.id, player_id: "p2", team_id: "det", playerName: "B", teamName: "Detroit Pistons", teamAbbreviation: "DET" },
+    { game_id: game.id, player_id: "p1", team_id: "chi", playerName: "A", teamName: "Chicago Bulls", teamAbbreviation: "CHI" },
+    { game_id: game.id, player_id: "p3", team_id: "lal", playerName: "C", teamName: "Lakers", teamAbbreviation: "LAL" },
+  ];
+  const grouped = groupResolvedGameStatsByTeam(
+    { ...game, homeTeam: { id: "chi", name: "Chicago Bulls", abbreviation: "CHI" }, awayTeam: { id: "det", name: "Detroit Pistons", abbreviation: "DET" } },
+    resolved,
+  );
+  assert.deepEqual(grouped.home.rows.map((r) => r.player_id), ["p1"]);
+  assert.deepEqual(grouped.away.rows.map((r) => r.player_id), ["p2"]);
+  assert.equal(grouped.home.teamName, "Chicago Bulls");
+  assert.equal(grouped.away.teamAbbreviation, "DET");
+  // no hay jugadores mezclados
+  const homeIds = new Set(grouped.home.rows.map((r) => r.player_id));
+  assert.equal(grouped.away.rows.some((r) => homeIds.has(r.player_id)), false);
 });

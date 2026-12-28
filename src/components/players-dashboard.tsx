@@ -14,6 +14,9 @@ import type {
 import type { InjurySnapshotRow } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
 import {
+  currentPlayersCatalog,
+} from "@/lib/players-catalog";
+import {
   formatPeruDateFromInstant,
   formatPeruDateTime,
 } from "@/lib/date-time";
@@ -238,17 +241,24 @@ export function PlayersDashboard({ data }: { data: PlayersData }) {
     () => new Map(data.teams.map((item) => [item.id, item])),
     [data.teams],
   );
+  // Catálogo principal: exclusivamente jugadores actuales y activos.
+  // Criterio principal: players.is_active. Se priorizan los activos con
+  // equipo asignado al ordenar.
+  const activePlayers = useMemo(
+    () => currentPlayersCatalog(data.players),
+    [data.players],
+  );
   const positions = useMemo(
     () =>
-      [...new Set(data.players.map((player) => player.position))]
+      [...new Set(activePlayers.map((player) => player.position))]
         .filter((value): value is string => value !== null)
         .sort(),
-    [data.players],
+    [activePlayers],
   );
 
   const filtered = useMemo(
     () =>
-      data.players.filter((player) => {
+      activePlayers.filter((player) => {
         if (
           search &&
           !player.full_name.toLowerCase().includes(search.toLowerCase())
@@ -268,7 +278,7 @@ export function PlayersDashboard({ data }: { data: PlayersData }) {
         }
         return true;
       }),
-    [data.players, search, team, position],
+    [activePlayers, search, team, position],
   );
 
   const pageSize = 25;
