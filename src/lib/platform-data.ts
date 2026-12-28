@@ -131,7 +131,10 @@ export type PlatformGameStat = PlayerGameStatRow & {
   teamName: string;
   teamAbbreviation: string;
   isHomeTeam: boolean;
+  /** Día de juego oficial (ET) del partido. */
   gameDate?: string;
+  /** Instante UTC de inicio del partido (fuente cronológica; fecha Perú se deriva de aquí). */
+  gameStartTimeUtc?: string | null;
 };
 
 export type DashboardData = {
@@ -567,6 +570,7 @@ export async function loadPlayersData(): Promise<PlayersData> {
     gameStats: [...statsByGame.values()].flat().map((row) => ({
       ...row,
       gameDate: gamesById.get(row.game_id)?.game_date,
+      gameStartTimeUtc: gamesById.get(row.game_id)?.start_time_utc ?? null,
     })),
     injurySnapshots,
   };

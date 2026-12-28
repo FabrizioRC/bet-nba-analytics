@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -170,6 +171,70 @@ class IngestPlayerGameStatsTests(unittest.TestCase):
         self.assertEqual(rows[0]["player_id"], "player-uuid")
         self.assertEqual(len(errors), 1)
         self.assertIn("no es local", errors[0])
+
+    def test_prune_stale_game_rows_deletes_only_outside_source(self) -> None:
+        from ingest_player_game_stats import prune_stale_game_rows
+
+        existing = [
+            {"id": "row-1", "player_id": "player-uuid"},
+            {"id": "row-2", "player_id": "extra-uuid"},
+        ]
+        calls: dict = {"deleted": []}
+
+        class Query:
+            def __init__(self, data=None):
+                self.data = data
+
+            def select(self, *a):
+                return self
+
+            def eq(self, *a):
+                return self
+
+            def delete(self):
+                self._delete = True
+                return self
+
+            def in_(self, field, ids):
+                calls["deleted"].extend(ids)
+                return self
+
+            def execute(self):
+                return mock.Mock(data=existing if not getattr(self, "_delete", False) else [])
+
+        class Client:
+            def table(self, name):
+                return Query()
+
+        deleted, errors = prune_stale_game_rows(Client(), "game-uuid", {"player-uuid"})
+        self.assertEqual(errors, [])
+        self.assertEqual(deleted, 1)
+        self.assertEqual(calls["deleted"], ["row-2"])
+
+    def test_boxscore_v3_dnp_keeps_zero_stats_and_empty_minutes(self) -> None:
+        # BoxScoreTraditionalV3 entrega un DNP con 0 en estadísticas y comment;
+        # validate debe conservar 0 y did_not_play=True, minutos None.
+        stat = source_stat()
+        stat["comment"] = "DNP - Coach's Decision"
+        stat["minutes"] = ""
+        stat["points"] = 0
+        stat["reboundsTotal"] = 0
+        stat["assists"] = 0
+        stat["steals"] = 0
+        stat["blocks"] = 0
+        row, error = validate_player_game_stat(
+            stat,
+            game(),
+            {203500: "player-uuid"},
+            {1610612737: "team-uuid"},
+            "2026-12-23T23:30:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert row is not None
+        self.assertTrue(row["did_not_play"])
+        self.assertIsNone(row["minutes"])
+        self.assertEqual(row["points"], 0)
+        self.assertEqual(row["rebounds"], 0)
 
 
 if __name__ == "__main__":

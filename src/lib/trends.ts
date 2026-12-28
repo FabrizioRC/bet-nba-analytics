@@ -1,12 +1,11 @@
 import { createClient } from "@/lib/server";
 import {
-  MARKET_OPTIONS,
-  average,
-  standardDeviation,
-  summarizeMarket,
-  type MarketKey,
-  type MarketSummary,
-} from "@/lib/trend-metrics";
+  computeTrendDetails,
+  isCountingGame,
+  marketValues,
+  type TrendGameValue,
+  type TrendPlayerComputed,
+} from "@/lib/trends-pure";
 
 type PageResult<T> = {
   data: T[] | null;
@@ -30,7 +29,9 @@ type TeamRow = {
 
 type GameRow = {
   id: string;
+  external_id: string;
   game_date: string;
+  start_time_utc: string | null;
   status: string;
   season: string;
 };
@@ -73,24 +74,8 @@ type InjurySnapshotRow = {
   source_url: string | null;
 };
 
-type GameValue = {
-  gameId: string;
-  gameDate: string;
-  teamId: string;
-  minutes: number | null;
-  started: boolean;
-  values: Record<MarketKey, number | null>;
-};
-
-export type TrendPlayer = {
-  id: string;
-  externalId: number;
-  name: string;
-  position: string | null;
-  teamId: string | null;
-  teamName: string | null;
-  teamAbbreviation: string | null;
-  teamExternalId: number | null;
+export type TrendPlayer = TrendPlayerComputed & {
+  season: string;
   injury: {
     status: string;
     designation: string | null;
@@ -100,18 +85,6 @@ export type TrendPlayer = {
     sourceUrl: string | null;
     previousStatus: string | null;
   } | null;
-  season: string;
-  gameCount: number;
-  metrics: Record<MarketKey, MarketSummary>;
-  seasonAverage: Record<MarketKey, number | null>;
-  recentSeries: Record<MarketKey, number[]>;
-  seasonSeries: Record<MarketKey, number[]>;
-  minutesAverage5: number | null;
-  minutesAverage10: number | null;
-  minutesSeasonAverage: number | null;
-  minutesStandardDeviation: number | null;
-  startsLast10: number;
-  gamesLast10: number;
 };
 
 export type TrendData = {
@@ -146,154 +119,6 @@ async function fetchPagedRows<T>(
   return rows;
 }
 
-function marketValues(
-  row: PlayerGameStatRow,
-): Record<MarketKey, number | null> {
-  const points = row.points;
-  const rebounds = row.rebounds;
-  const assists = row.assists;
-  const pra =
-    points === null || rebounds === null || assists === null
-      ? null
-      : points + rebounds + assists;
-  const pr =
-    points === null || rebounds === null ? null : points + rebounds;
-  const pa =
-    points === null || assists === null ? null : points + assists;
-  const ra =
-    rebounds === null || assists === null ? null : rebounds + assists;
-
-  return {
-    PTS: points,
-    REB: rebounds,
-    AST: assists,
-    STL: row.steals,
-    BLK: row.blocks,
-    PRA: pra,
-    PR: pr,
-    PA: pa,
-    RA: ra,
-  };
-}
-
-function numberOrNull(value: number | null): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function seasonAverageForMarket(
-  market: MarketKey,
-  seasonRow: SeasonStatRow | undefined,
-  gameValues: number[],
-): number | null {
-  if (seasonRow) {
-    const source: Partial<Record<MarketKey, number | null>> = {
-      PTS: seasonRow.points_per_game,
-      REB: seasonRow.rebounds_per_game,
-      AST: seasonRow.assists_per_game,
-      STL: seasonRow.steals_per_game,
-      BLK: seasonRow.blocks_per_game,
-      PRA:
-        seasonRow.points_per_game === null ||
-        seasonRow.rebounds_per_game === null ||
-        seasonRow.assists_per_game === null
-          ? null
-          : seasonRow.points_per_game +
-            seasonRow.rebounds_per_game +
-            seasonRow.assists_per_game,
-      PR:
-        seasonRow.points_per_game === null ||
-        seasonRow.rebounds_per_game === null
-          ? null
-          : seasonRow.points_per_game + seasonRow.rebounds_per_game,
-      PA:
-        seasonRow.points_per_game === null ||
-        seasonRow.assists_per_game === null
-          ? null
-          : seasonRow.points_per_game + seasonRow.assists_per_game,
-      RA:
-        seasonRow.rebounds_per_game === null ||
-        seasonRow.assists_per_game === null
-          ? null
-          : seasonRow.rebounds_per_game + seasonRow.assists_per_game,
-    };
-    const value = numberOrNull(source[market] ?? null);
-    if (value !== null) {
-      return value;
-    }
-  }
-  return average(gameValues);
-}
-
-function buildTrendPlayer(
-  player: PlayerRow,
-  season: string,
-  gameValues: GameValue[],
-  seasonRows: SeasonStatRow[],
-  teamsById: Map<string, TeamRow>,
-  injury: TrendPlayer["injury"],
-): TrendPlayer {
-  const ordered = [...gameValues].sort((left, right) => {
-    const dateComparison = right.gameDate.localeCompare(left.gameDate);
-    return dateComparison !== 0
-      ? dateComparison
-      : right.gameId.localeCompare(left.gameId);
-  });
-  const recent = ordered.slice(0, 15);
-  const seasonRow =
-    seasonRows.length === 1 ? seasonRows[0] : undefined;
-  const teamId =
-    player.team_id ?? recent.find((value) => value.teamId)?.teamId ?? null;
-  const team = teamId ? teamsById.get(teamId) : undefined;
-
-  const metrics = {} as Record<MarketKey, MarketSummary>;
-  const recentSeries = {} as Record<MarketKey, number[]>;
-  const seasonSeries = {} as Record<MarketKey, number[]>;
-  const seasonAverageValues = {} as Record<MarketKey, number | null>;
-
-  for (const option of MARKET_OPTIONS) {
-    const market = option.key;
-    const recentValues = recent
-      .map((value) => value.values[market])
-      .filter((value): value is number => value !== null);
-    const allValues = ordered
-      .map((value) => value.values[market])
-      .filter((value): value is number => value !== null);
-
-    metrics[market] = summarizeMarket(recentValues);
-    recentSeries[market] = recentValues;
-    seasonSeries[market] = allValues;
-    seasonAverageValues[market] = seasonAverageForMarket(
-      market,
-      seasonRow,
-      allValues,
-    );
-  }
-
-  return {
-    id: player.id,
-    externalId: player.external_id,
-    name: player.full_name,
-    position: player.position,
-    teamId,
-    teamName: team?.name ?? null,
-    teamAbbreviation: team?.abbreviation ?? null,
-    teamExternalId: team?.external_id ?? null,
-    injury,
-    season,
-    gameCount: ordered.length,
-    metrics,
-    seasonAverage: seasonAverageValues,
-    recentSeries,
-    seasonSeries,
-    minutesAverage5: average(recent.slice(0, 5).map((value) => value.minutes).filter((value): value is number => value !== null)),
-    minutesAverage10: average(recent.slice(0, 10).map((value) => value.minutes).filter((value): value is number => value !== null)),
-    minutesSeasonAverage: average(ordered.map((value) => value.minutes).filter((value): value is number => value !== null)),
-    minutesStandardDeviation: standardDeviation(recent.map((value) => value.minutes).filter((value): value is number => value !== null)),
-    startsLast10: recent.slice(0, 10).filter((value) => value.started).length,
-    gamesLast10: recent.slice(0, 10).length,
-  };
-}
-
 export async function loadTrendData(): Promise<TrendData> {
   const supabase = await createClient();
 
@@ -325,7 +150,7 @@ export async function loadTrendData(): Promise<TrendData> {
       fetchPagedRows<GameRow>(async (from, to) => {
         const result = await supabase
           .from("games")
-          .select("id,game_date,status,season")
+          .select("id,external_id,game_date,start_time_utc,status,season")
           .eq("status", "finished")
           .order("id")
           .range(from, to);
@@ -385,18 +210,20 @@ export async function loadTrendData(): Promise<TrendData> {
     injuriesByPlayer.set(row.player_id, rows);
   }
   const gamesById = new Map(games.map((game) => [game.id, game]));
-  const gameValuesByPlayerSeason = new Map<
-    string,
-    GameValue[]
-  >();
-  const seasonRowsByPlayerSeason = new Map<
-    string,
-    SeasonStatRow[]
-  >();
+  const gameValuesByPlayerSeason = new Map<string, TrendGameValue[]>();
+  const seasonRowsByPlayerSeason = new Map<string, SeasonStatRow[]>();
 
   for (const row of gameStats) {
     const game = gamesById.get(row.game_id);
-    if (!game || game.status !== "finished" || game.season !== row.season || row.did_not_play) {
+    if (!game || game.status !== "finished" || game.season !== row.season) {
+      continue;
+    }
+    // Pretemporada/All-Star fuera del analisis de temporada regular.
+    if (!isCountingGame(game.external_id)) {
+      continue;
+    }
+    // DNP (y filas sin minutos jugados) no cuentan como actuacion estadistica.
+    if (row.did_not_play || row.minutes === null) {
       continue;
     }
     const key = `${row.player_id}:${row.season}`;
@@ -404,6 +231,7 @@ export async function loadTrendData(): Promise<TrendData> {
     values.push({
       gameId: row.game_id,
       gameDate: game.game_date,
+      startTimeUtc: game.start_time_utc,
       teamId: row.team_id,
       minutes: row.minutes,
       started: row.started,
@@ -428,29 +256,29 @@ export async function loadTrendData(): Promise<TrendData> {
     if (!player) {
       continue;
     }
-    trendPlayers.push(
-      buildTrendPlayer(
+    const injuryRows = injuriesByPlayer.get(player.id) ?? [];
+    const latest = injuryRows[0];
+    const injury = latest
+      ? {
+          status: latest.status,
+          designation: latest.designation,
+          reason: latest.reason,
+          snapshotAt: latest.snapshot_at,
+          source: latest.source,
+          sourceUrl: latest.source_url,
+          previousStatus: injuryRows[1]?.status ?? null,
+        }
+      : null;
+    trendPlayers.push({
+      ...computeTrendDetails(
         player,
         season,
         values,
         seasonRowsByPlayerSeason.get(key) ?? [],
         teamsById,
-        (() => {
-          const rows = injuriesByPlayer.get(player.id) ?? [];
-          const latest = rows[0];
-          if (!latest) return null;
-          return {
-            status: latest.status,
-            designation: latest.designation,
-            reason: latest.reason,
-            snapshotAt: latest.snapshot_at,
-            source: latest.source,
-            sourceUrl: latest.source_url,
-            previousStatus: rows[1]?.status ?? null,
-          };
-        })(),
       ),
-    );
+      injury,
+    });
   }
 
   trendPlayers.sort((left, right) => left.name.localeCompare(right.name));

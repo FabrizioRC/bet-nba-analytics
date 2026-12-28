@@ -3,8 +3,9 @@
 import { useMemo, useState } from "react";
 import type { GamesData, PlatformGame } from "@/lib/platform-data";
 import {
-  formatPeruDateOnly,
+  formatPeruDateFromInstant,
   formatPeruTime,
+  peruDateKeyFromInstant,
   peruTodayDate,
 } from "@/lib/date-time";
 
@@ -57,7 +58,7 @@ export function GamesDashboard({ data }: { data: GamesData }) {
       }
       if (
         date &&
-        game.game_date.slice(0, 10) !== date
+        peruDateKeyFromInstant(game.start_time_utc) !== date
       ) {
         return false;
       }
@@ -199,7 +200,7 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               </div>
               <div className="mt-3 flex items-end justify-between gap-3">
                 <p className="text-xs text-gray-500">
-                  {formatPeruDateOnly(game.game_date)} ·{" "}
+                  {formatPeruDateFromInstant(game.start_time_utc)} ·{" "}
                   {formatPeruTime(game.start_time_utc)}
                 </p>
                 {game.status === "finished" ? (
@@ -250,7 +251,7 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               {selected.homeTeam?.name ?? "Local"}
             </h2>
             <p className="mt-2 text-sm text-gray-400">
-              {formatPeruDateOnly(selected.game_date)} ·{" "}
+              {formatPeruDateFromInstant(selected.start_time_utc)} ·{" "}
               {formatPeruTime(selected.start_time_utc)} ·{" "}
               {statusLabel(selected.status)}
             </p>

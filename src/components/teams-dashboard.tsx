@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import type { TeamsData } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateOnly } from "@/lib/date-time";
+import { formatPeruDateFromInstant } from "@/lib/date-time";
 
 function injuryLabel(status: string): string {
   const normalized = status.toLowerCase();
@@ -221,7 +221,7 @@ export function TeamsDashboard({ data }: { data: TeamsData }) {
               <p className="mt-2 text-sm text-gray-400">
                 {upcoming[0].awayTeam?.abbreviation ?? "—"} @{" "}
                 {upcoming[0].homeTeam?.abbreviation ?? "—"} ·{" "}
-                {formatPeruDateOnly(upcoming[0].game_date)}
+                {formatPeruDateFromInstant(upcoming[0].start_time_utc)}
               </p>
             ) : (
               <p className="mt-2 text-sm text-gray-500">
@@ -235,7 +235,7 @@ export function TeamsDashboard({ data }: { data: TeamsData }) {
                 {finished[0].awayTeam?.abbreviation ?? "—"}{" "}
                 {finished[0].away_score ?? "—"} - {finished[0].home_score ?? "—"}{" "}
                 {finished[0].homeTeam?.abbreviation ?? "—"} ·{" "}
-                {formatPeruDateOnly(finished[0].game_date)}
+                {formatPeruDateFromInstant(finished[0].start_time_utc)}
               </p>
             ) : (
               <p className="mt-2 text-sm text-gray-500">

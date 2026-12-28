@@ -28,6 +28,7 @@ from ingestion_common import (
     update_ingestion_log,
     utc_now,
 )
+from game_dates import official_game_date_et
 from nba_api.stats.library.http import STATS_HEADERS, NBAStatsHTTP
 from supabase import Client
 
@@ -1104,7 +1105,9 @@ def validate_game(
     payload = {
         "external_id": external_id,
         "season": season,
-        "game_date": game_datetime.date().isoformat(),
+        # Fecha oficial del partido en horario del Este (ET). `start_time_utc`
+        # es la fuente cronológica; la vista de Perú se deriva de él.
+        "game_date": official_game_date_et(game_datetime.isoformat()),
         "start_time_utc": game_datetime.isoformat(),
         "status": status,
         "away_team_id": away_team_id,

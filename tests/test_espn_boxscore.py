@@ -86,7 +86,11 @@ class EspnBoxscoreTests(unittest.TestCase):
         self.assertIsNone(bench["personId"])
         self.assertTrue(bench["comment"])
         self.assertFalse(bench["starter"])
-        self.assertIsNone(bench["points"])
+        # DNP normalizado como la fuente oficial: 0 en estadísticas, no null.
+        self.assertEqual(bench["points"], 0)
+        self.assertEqual(bench["reboundsTotal"], 0)
+        self.assertEqual(bench["assists"], 0)
+        self.assertIsNone(bench["minutes"])
 
     def test_espn_rows_pass_through_validation(self) -> None:
         players_by_name = {"lebron james": [2544], "bench player": [1]}

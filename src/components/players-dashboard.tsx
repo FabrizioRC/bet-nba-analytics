@@ -13,7 +13,10 @@ import type {
 } from "@/lib/platform-data";
 import type { InjurySnapshotRow } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateOnly, formatPeruDateTime } from "@/lib/date-time";
+import {
+  formatPeruDateFromInstant,
+  formatPeruDateTime,
+} from "@/lib/date-time";
 
 function injuryLabel(status: string): string {
   const normalized = status.toLowerCase();
@@ -202,7 +205,7 @@ function PlayerDetail({
                 .slice(0, 15)
                 .map((row) => (
                   <tr key={row.game_id} className="border-t border-white/10">
-                    <td className="p-2">{formatPeruDateOnly(row.gameDate ?? null)}</td>
+                    <td className="p-2">{formatPeruDateFromInstant(row.gameStartTimeUtc ?? null)}</td>
                     <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
                     <td className="p-2">{row.points ?? "—"}</td>
                     <td className="p-2">{row.rebounds ?? "—"}</td>
