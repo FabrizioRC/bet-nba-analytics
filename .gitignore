@@ -41,3 +41,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# respaldos locales de migraciones (nunca versionar)
+/backups/
+
+# Python: bytecode y cachés (no versionar __pycache__/*.pyc)
+__pycache__/
+*.py[cod]
+.pytest_cache/

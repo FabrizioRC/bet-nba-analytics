@@ -86,7 +86,11 @@ class EspnBoxscoreTests(unittest.TestCase):
         self.assertIsNone(bench["personId"])
         self.assertTrue(bench["comment"])
         self.assertFalse(bench["starter"])
-        self.assertIsNone(bench["points"])
+        # DNP normalizado como la fuente oficial: 0 en estadísticas, no null.
+        self.assertEqual(bench["points"], 0)
+        self.assertEqual(bench["reboundsTotal"], 0)
+        self.assertEqual(bench["assists"], 0)
+        self.assertIsNone(bench["minutes"])
 
     def test_espn_rows_pass_through_validation(self) -> None:
         players_by_name = {"lebron james": [2544], "bench player": [1]}
@@ -147,6 +151,34 @@ class EspnBoxscoreTests(unittest.TestCase):
                 pgs.espn_boxscore_player_stats(
                     "1", {}, {}, {}, {"LAL": 1610612747}
                 )
+
+    def test_espn_duplicate_name_disambiguated_by_current_team(self) -> None:
+        # Dos "Bench Player" en players; solo uno pertenece a NYK (bloque ESPN del fixture).
+        with mock.patch("ingest_player_game_stats._espn_json", return_value=espn_summary_payload()):
+            rows = pgs.espn_boxscore_player_stats(
+                "401909097",
+                {2544: "lbj-uuid", 1630314: "bp-nyk-uuid"},
+                {"lebron james": [2544], "bench player": [1630314, 1585]},
+                {1610612738: "ny-uuid", 1610612744: "gsw-uuid"},
+                {"NYK": 1610612738, "GSW": 1610612744},
+                {1630314: "ny-uuid", 1585: "other-team-uuid"},
+            )
+        bench = next(r for r in rows if r["displayName"] == "Bench Player")
+        self.assertEqual(bench["personId"], 1630314)
+
+    def test_espn_ambiguous_duplicate_name_is_not_guessed(self) -> None:
+        # Si ninguno de los homónimos está en el equipo del bloque, no se elige.
+        with mock.patch("ingest_player_game_stats._espn_json", return_value=espn_summary_payload()):
+            rows = pgs.espn_boxscore_player_stats(
+                "401909097",
+                {2544: "lbj-uuid"},
+                {"lebron james": [2544], "bench player": [1630314, 1585]},
+                {1610612738: "ny-uuid"},
+                {"NYK": 1610612738},
+                {1630314: "gsw-uuid", 1585: "lal-uuid"},
+            )
+        bench = next(r for r in rows if r["displayName"] == "Bench Player")
+        self.assertIsNone(bench["personId"])
 
 
 class SeasonFallbackTests(unittest.TestCase):

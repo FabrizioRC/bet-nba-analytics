@@ -2,14 +2,12 @@
 
 import { useMemo, useState } from "react";
 import type { StatisticsData } from "@/lib/platform-data";
+import {
+  buildStatsRanking,
+  type StatsMetricKey,
+} from "@/lib/statistics-filter";
 
-type MetricKey =
-  | "points_per_game"
-  | "rebounds_per_game"
-  | "assists_per_game"
-  | "steals_per_game"
-  | "blocks_per_game"
-  | "minutes_per_game";
+type MetricKey = StatsMetricKey;
 
 const METRICS: Array<{ key: MetricKey; label: string }> = [
   { key: "points_per_game", label: "Puntos" },
@@ -30,62 +28,15 @@ export function StatisticsDashboard({ data }: { data: StatisticsData }) {
   const [search, setSearch] = useState("");
   const [team, setTeam] = useState("all");
 
-  const playersById = useMemo(
-    () => new Map(data.players.map((player) => [player.id, player])),
-    [data.players],
-  );
-  const teamsById = useMemo(
-    () => new Map(data.teams.map((item) => [item.id, item])),
-    [data.teams],
-  );
   const rows = useMemo(
     () =>
-      data.seasonStats
-        .filter(
-          (row) =>
-            row.season === season &&
-            row.season_type === "Regular Season",
-        )
-        .map((row) => {
-          const player = playersById.get(row.player_id);
-          const teamRow = row.team_id
-            ? teamsById.get(row.team_id)
-            : undefined;
-          return {
-            row,
-            player,
-            team: teamRow,
-          };
-        })
-        .filter(
-          (
-            item,
-          ): item is {
-            row: StatisticsData["seasonStats"][number];
-            player: StatisticsData["players"][number];
-            team: StatisticsData["teams"][number] | undefined;
-          } => item.player !== undefined,
-        )
-        .filter((item) => {
-          if (
-            search &&
-            !item.player.full_name
-              .toLowerCase()
-              .includes(search.toLowerCase())
-          ) {
-            return false;
-          }
-          if (team !== "all" && item.player.team_id !== team) {
-            return false;
-          }
-          return true;
-        })
-        .sort(
-          (left, right) =>
-            (right.row[metric] ?? -Infinity) -
-            (left.row[metric] ?? -Infinity),
-        ),
-    [data.seasonStats, season, playersById, teamsById, search, team, metric],
+      buildStatsRanking(data.seasonStats, data.players, data.teams, {
+        season,
+        team,
+        search,
+        metric,
+      }),
+    [data.seasonStats, data.players, data.teams, season, team, search, metric],
   );
 
   const metricLabel =
@@ -175,7 +126,7 @@ export function StatisticsDashboard({ data }: { data: StatisticsData }) {
           </thead>
           <tbody>
             {rows.map((item, index) => (
-              <tr key={item.row.player_id} className="border-t border-white/10">
+              <tr key={`${item.row.player_id}:${item.row.team_id ?? "none"}`} className="border-t border-white/10">
                 <td className="p-4 text-gray-500">{index + 1}</td>
                 <td className="p-4 font-bold">{item.player.full_name}</td>
                 <td className="p-4 text-gray-300">

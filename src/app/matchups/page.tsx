@@ -18,7 +18,9 @@ function initialSelection(
             game.away_team_id === player.teamId),
       )
       .sort((left, right) =>
-        left.game_date.localeCompare(right.game_date),
+        (left.start_time_utc ?? left.game_date).localeCompare(
+          right.start_time_utc ?? right.game_date,
+        ),
       );
     for (const game of scheduled) {
       const opponentId =
@@ -48,7 +50,9 @@ function initialSelection(
               game.away_team_id === fallback.teamId),
         )
         .sort((left, right) =>
-          left.game_date.localeCompare(right.game_date),
+          (left.start_time_utc ?? left.game_date).localeCompare(
+            right.start_time_utc ?? right.game_date,
+          ),
         )[0]
     : undefined;
   return {

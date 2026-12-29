@@ -41,6 +41,14 @@ from claude_feed import (  # noqa: E402
     game_log_entry,
     latest_injury_by_player,
 )
+from feed_quality import (  # noqa: E402
+    build_profile_index,
+    clean_profile,
+    clean_scalar,
+    find_invalid_values,
+    resolve_log_team,
+    strip_redundant_profiles,
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -326,6 +334,15 @@ def fetch_player_game_stats(client: SupabaseREST, season: str) -> list[dict[str,
     return rows
 
 
+# `note_published_at` es la fecha real de la nota según ESPN (`raw_payload.date`),
+# distinta de `snapshot_at` (cuándo se descargó el reporte). Si ESPN no la envía
+# llega como null y la nota se marca como no verificable, nunca como vigente.
+INJURY_COLUMNS = (
+    "player_id,team_id,snapshot_at,status,designation,reason,source,source_url,"
+    "note_published_at:raw_payload->>date"
+)
+
+
 def fetch_injuries(client: SupabaseREST) -> list[dict[str, Any]]:
     # Solo se necesitan los snapshots recientes (últimas ~72 h). Se piden
     # ordenados de más reciente a más antiguo y se corta al salir de la
@@ -337,7 +354,7 @@ def fetch_injuries(client: SupabaseREST) -> list[dict[str, Any]]:
     while offset < 5000:
         batch = client.select(
             "injury_snapshots",
-            "player_id,team_id,snapshot_at,status,designation,reason,source,source_url",
+            INJURY_COLUMNS,
             {"order": "snapshot_at.desc", "limit": str(page_size), "offset": str(offset)},
         )
         if not batch:
@@ -629,13 +646,13 @@ def fetch_nba_active_players(season: str) -> dict[int, dict[str, Any]]:
         players[player_id] = {
             "external_id": player_id,
             "full_name": full_name,
-            "position": str(row.get("POSITION") or "").strip() or None,
+            "position": clean_scalar(row.get("POSITION")),
             "team_external_id": int(row.get("TEAM_ID") or 0) or None,
-            "jersey_number": str(row.get("JERSEY_NUMBER") or "").strip() or None,
-            "height": str(row.get("HEIGHT") or "").strip() or None,
-            "weight": str(row.get("WEIGHT") or "").strip() or None,
-            "college": str(row.get("COLLEGE") or "").strip() or None,
-            "country": str(row.get("COUNTRY") or "").strip() or None,
+            "jersey_number": clean_scalar(row.get("JERSEY_NUMBER")),
+            "height": clean_scalar(row.get("HEIGHT")),
+            "weight": clean_scalar(row.get("WEIGHT")),
+            "college": clean_scalar(row.get("COLLEGE")),
+            "country": clean_scalar(row.get("COUNTRY")),
             "draft_year": int(row["DRAFT_YEAR"]) if row.get("DRAFT_YEAR") not in (None, "", 0) and float(row["DRAFT_YEAR"]).is_integer() else None,
             "draft_round": int(row["DRAFT_ROUND"]) if row.get("DRAFT_ROUND") not in (None, "", 0) and float(row["DRAFT_ROUND"]).is_integer() else None,
             "draft_number": int(row["DRAFT_NUMBER"]) if row.get("DRAFT_NUMBER") not in (None, "", 0) and float(row["DRAFT_NUMBER"]).is_integer() else None,
@@ -717,12 +734,15 @@ def build_game_logs(
         team_score = game.get("home_score") if is_home else game.get("away_score")
         opponent_score = game.get("away_score") if is_home else game.get("home_score")
         result = None
-        if team_score is not None and opponent_score is not None:
+        # Si el equipo del jugador no coincide con ninguno de los dos del partido
+        # no se puede saber quién ganó: no se adivina.
+        if is_home is not None and team_score is not None and opponent_score is not None:
             result = "W" if team_score > opponent_score else "L" if team_score < opponent_score else None
         logs[str(row.get("player_id"))].append(
             game_log_entry(
                 game_id=str(game.get("external_id") or ""),
                 game_date=game.get("game_date"),
+                team=resolve_log_team(row.get("team_id"), teams),
                 opponent=(teams.get(opponent_id) or {}).get("abbreviation") if opponent_id else None,
                 is_home=is_home,
                 result=result,
@@ -823,17 +843,19 @@ def enrich_players(
             "team_id": team_id,
             "position": player.get("position") or nba_player.get("position"),
             "full_name": player.get("full_name") or nba_player.get("full_name"),
-            "profile": {
-                "position": player.get("position") or nba_player.get("position"),
-                "jersey_number": nba_player.get("jersey_number"),
-                "height": nba_player.get("height"),
-                "weight": nba_player.get("weight"),
-                "college": nba_player.get("college"),
-                "country": nba_player.get("country"),
-                "draft_year": nba_player.get("draft_year"),
-                "draft_round": nba_player.get("draft_round"),
-                "draft_number": nba_player.get("draft_number"),
-            },
+            "profile": clean_profile(
+                {
+                    "position": player.get("position") or nba_player.get("position"),
+                    "jersey_number": nba_player.get("jersey_number"),
+                    "height": nba_player.get("height"),
+                    "weight": nba_player.get("weight"),
+                    "college": nba_player.get("college"),
+                    "country": nba_player.get("country"),
+                    "draft_year": nba_player.get("draft_year"),
+                    "draft_round": nba_player.get("draft_round"),
+                    "draft_number": nba_player.get("draft_number"),
+                }
+            ),
         }
     return enriched
 
@@ -847,8 +869,11 @@ def build_players_payload(
     game_logs: dict[str, list[dict[str, Any]]],
     injury_by_player: dict[str, dict[str, Any]],
     now_utc: str,
+    game_day: str | None = None,
 ) -> list[dict[str, Any]]:
     """Jugadores de la jornada primero; el resto de activos con sus últimos 15."""
+    day_opponents = jornada_opponents(game_rows, teams)
+    teams_index = list(teams.values())
     upcoming_by_team: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for game in game_rows:
         away_id = str(game.get("away_team_id"))
@@ -885,6 +910,9 @@ def build_players_payload(
             recent_games=game_logs.get(player_id, []),
             injury=injury_by_player.get(player_id),
             now_utc=now_utc,
+            game_day=game_day,
+            teams_index=teams_index,
+            assessment_opponent=day_opponents.get(team.get("abbreviation") or ""),
         )
         entry["position"] = player.get("position")
         entry["profile"] = player.get("profile")
@@ -901,10 +929,29 @@ def build_players_payload(
     return payload
 
 
+def jornada_opponents(
+    game_rows: list[dict[str, Any]],
+    teams: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """Abreviatura de equipo -> abreviatura de su rival en la jornada (cualquier estado)."""
+    opponents: dict[str, str] = {}
+    for game in game_rows:
+        away = teams.get(str(game.get("away_team_id"))) or {}
+        home = teams.get(str(game.get("home_team_id"))) or {}
+        if away.get("abbreviation") and home.get("abbreviation"):
+            opponents[away["abbreviation"]] = home["abbreviation"]
+            opponents[home["abbreviation"]] = away["abbreviation"]
+    return opponents
+
+
 def jornada_injuries(
     injury_rows: list[dict[str, Any]],
     players: dict[str, dict[str, Any]],
     teams: dict[str, dict[str, Any]],
+    *,
+    now_utc: str | None = None,
+    game_day: str | None = None,
+    upcoming_opponents: dict[str, str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     enriched: list[dict[str, Any]] = []
     for row in injury_rows:
@@ -920,7 +967,14 @@ def jornada_injuries(
             }
         )
     by_player = latest_injury_by_player(enriched)
-    return by_player, build_injuries_section(enriched)
+    section = build_injuries_section(
+        enriched,
+        now_utc=now_utc,
+        game_day=game_day,
+        teams=list(teams.values()),
+        upcoming_opponents=upcoming_opponents,
+    )
+    return by_player, section
 
 
 def load_saved_profiles() -> dict[int, dict[str, Any]]:
@@ -944,12 +998,12 @@ def load_saved_profiles() -> dict[int, dict[str, Any]]:
             continue
         if not isinstance(entry, dict):
             continue
-        profile = entry.get("profile") or {}
+        profile = clean_profile(entry.get("profile")) or {}
         players[player_id] = {
             "external_id": player_id,
             "full_name": entry.get("name"),
-            "position": entry.get("position") or profile.get("position"),
-            **(profile if isinstance(profile, dict) else {}),
+            "position": clean_scalar(entry.get("position")) or profile.get("position"),
+            **profile,
         }
     return players
 
@@ -982,7 +1036,14 @@ def generate(
     standings = build_standings_lookup(client, season)
 
     injury_rows = fetch_injuries(client)
-    injury_by_player, injuries_section = jornada_injuries(injury_rows, raw_players, teams)
+    injury_by_player, injuries_section = jornada_injuries(
+        injury_rows,
+        raw_players,
+        teams,
+        now_utc=now.isoformat(),
+        game_day=jornada_day.isoformat(),
+        upcoming_opponents=jornada_opponents(game_rows, teams),
+    )
 
     # Back-to-back: ¿jugó el equipo también el día anterior (jornada ET)?
     previous_start, previous_end = game_day_window(jornada_day - timedelta(days=1))
@@ -1056,6 +1117,7 @@ def generate(
         game_logs=game_logs,
         injury_by_player=injury_by_player,
         now_utc=now.isoformat(),
+        game_day=jornada_day.isoformat(),
     )
     teams_payload = [
         build_team_section(team=team, recent_games=team_logs.get(team_id, []), standing=standings.get(team_id))
@@ -1114,20 +1176,21 @@ def write_outputs(data: dict[str, Any], *, profiles: dict[str, dict[str, Any]] |
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     data_tmp = DATA_PATH.with_suffix(".json.tmp")
     summary_tmp = SUMMARY_PATH.with_suffix(".txt.tmp")
-    data_tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # allow_nan=False: un NaN/Infinity produciría un JSON inválido sin avisar.
+    data_tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     summary_tmp.write_text(summary, encoding="utf-8")
     data_tmp.replace(DATA_PATH)
     summary_tmp.replace(SUMMARY_PATH)
     if profiles is not None:
         profiles_tmp = PROFILES_PATH.with_suffix(".json.tmp")
         profiles_tmp.write_text(
-            json.dumps(profiles, ensure_ascii=False, separators=(",", ":")) + "\n",
+            json.dumps(profiles, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n",
             encoding="utf-8",
         )
         profiles_tmp.replace(PROFILES_PATH)
 
 
-def validate_data(data: dict[str, Any]) -> list[str]:
+def validate_data(data: dict[str, Any], profiles: dict[str, dict[str, Any]] | None = None) -> list[str]:
     errors: list[str] = []
     if not data.get("generated_at_utc"):
         errors.append("Falta generated_at_utc")
@@ -1137,6 +1200,17 @@ def validate_data(data: dict[str, Any]) -> list[str]:
     for player in data.get("players") or []:
         if not player.get("name") or not player.get("player_id"):
             errors.append(f"Jugador incompleto: {player.get('name')}")
+            continue
+        for log in player.get("last_15_games") or []:
+            if "team" not in log:
+                errors.append(f"Historial sin campo team: {player.get('name')} {log.get('game_id')}")
+                break
+    # Valores inválidos ("nan", "None", "", NaN) en cualquier parte de la fuente pública.
+    for where, payload, include_empty in (("datos", data, False), ("perfiles", profiles, True)):
+        if payload is None:
+            continue
+        for path in find_invalid_values(payload, limit=10, include_empty=include_empty):
+            errors.append(f"Valor inválido en {where}: {path}")
     return errors
 
 
@@ -1171,20 +1245,16 @@ def main(argv: list[str] | None = None) -> int:
             use_summary_fallback=not args.no_summary_odds,
             offline=args.offline,
         )
-        errors = validate_data(data)
+        # El perfil vive solo en jugadores_perfil.json: se construye primero y
+        # solo se quita de datos.json lo que quedó íntegro en ese archivo.
+        profiles = build_profile_index(data["players"])
+        data["players"], profile_warnings = strip_redundant_profiles(data["players"], profiles)
+        data["warnings"].extend(profile_warnings)
+        errors = validate_data(data, profiles)
         if errors:
             for error in errors[:10]:
                 LOGGER.error(error)
             return 1
-        profiles = {
-            str(player["player_id"]): {
-                "name": player.get("name"),
-                "position": player.get("position"),
-                "profile": player.get("profile"),
-            }
-            for player in data["players"]
-            if player.get("player_id")
-        }
         write_outputs(data, profiles=profiles, dry_run=args.dry_run)
         LOGGER.info(
             "Generado: fecha=%s (%s) partidos=%s jugadores=%s lesiones=%s equipos=%s avisos=%s",

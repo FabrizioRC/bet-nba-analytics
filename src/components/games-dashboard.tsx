@@ -3,10 +3,12 @@
 import { useMemo, useState } from "react";
 import type { GamesData, PlatformGame } from "@/lib/platform-data";
 import {
-  formatPeruDateOnly,
-  formatPeruTime,
+  formatPeruGameDate,
+  formatPeruGameTime,
   peruTodayDate,
 } from "@/lib/date-time";
+import { filterCalendarGames } from "@/lib/games-filter";
+import { groupResolvedGameStatsByTeam, teamBoxscoreTotals } from "@/lib/game-stats";
 
 function statusLabel(status: PlatformGame["status"]): string {
   const labels: Record<PlatformGame["status"], string> = {
@@ -32,6 +34,76 @@ function statusClass(status: PlatformGame["status"]): string {
   return "text-gray-400";
 }
 
+function TeamBoxscoreTable({
+  title,
+  sideLabel,
+  rows,
+}: {
+  title: string;
+  sideLabel: string;
+  rows: GamesData["playerStats"];
+}) {
+  const totals = teamBoxscoreTotals(rows);
+  return (
+    <div className="rounded-xl border border-white/10 bg-[#0b0f18] p-3 sm:p-4">
+      <p className="text-[10px] font-semibold uppercase tracking-widest text-orange-400">
+        {sideLabel}
+      </p>
+      <h4 className="mt-1 text-base font-black">{title}</h4>
+      {rows.length === 0 ? (
+        <p className="mt-3 text-xs text-gray-500">
+          Sin registros estadísticos para este equipo en el partido.
+        </p>
+      ) : (
+        <>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[480px] text-left text-xs">
+              <thead className="text-gray-500">
+                <tr>
+                  <th className="p-2">JUGADOR</th>
+                  <th className="p-2">MIN</th>
+                  <th className="p-2">PTS</th>
+                  <th className="p-2">REB</th>
+                  <th className="p-2">AST</th>
+                  <th className="p-2">STL</th>
+                  <th className="p-2">BLK</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr
+                    key={`${row.game_id}-${row.player_id}`}
+                    className="border-t border-white/10"
+                  >
+                    <td className="p-2 font-semibold">{row.playerName}</td>
+                    <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
+                    <td className="p-2">{row.points ?? "—"}</td>
+                    <td className="p-2">{row.rebounds ?? "—"}</td>
+                    <td className="p-2">{row.assists ?? "—"}</td>
+                    <td className="p-2">{row.steals ?? "—"}</td>
+                    <td className="p-2">{row.blocks ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t border-white/20 text-gray-300">
+                <tr className="font-bold">
+                  <td className="p-2">TOTALES</td>
+                  <td className="p-2">—</td>
+                  <td className="p-2">{totals.points}</td>
+                  <td className="p-2">{totals.rebounds}</td>
+                  <td className="p-2">{totals.assists}</td>
+                  <td className="p-2">{totals.steals}</td>
+                  <td className="p-2">{totals.blocks}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function GamesDashboard({ data }: { data: GamesData }) {
   const [season, setSeason] = useState(data.seasons[0] ?? "");
   const [team, setTeam] = useState("all");
@@ -41,28 +113,12 @@ export function GamesDashboard({ data }: { data: GamesData }) {
   const [page, setPage] = useState(1);
 
   const filtered = useMemo(() => {
-    return data.games.filter((game) => {
-      if (season && game.season !== season) {
-        return false;
-      }
-      if (
-        team !== "all" &&
-        game.home_team_id !== team &&
-        game.away_team_id !== team
-      ) {
-        return false;
-      }
-      if (status !== "all" && game.status !== status) {
-        return false;
-      }
-      if (
-        date &&
-        game.game_date.slice(0, 10) !== date
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const rows = filterCalendarGames(data.games, { season, team, status, date });
+    return rows.sort((left, right) =>
+      (left.start_time_utc ?? left.game_date).localeCompare(
+        right.start_time_utc ?? right.game_date,
+      ),
+    );
   }, [data.games, season, team, status, date]);
 
   const pageSize = 20;
@@ -79,6 +135,9 @@ export function GamesDashboard({ data }: { data: GamesData }) {
   const selectedStats = selected
     ? data.playerStats.filter((row) => row.game_id === selected.id)
     : [];
+  const boxscore = selected
+    ? groupResolvedGameStatsByTeam(selected, selectedStats)
+    : null;
 
   return (
     <div className="space-y-6 p-6 md:p-10">
@@ -185,8 +244,8 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               </div>
               <div className="mt-3 flex items-end justify-between gap-3">
                 <p className="text-xs text-gray-500">
-                  {formatPeruDateOnly(game.game_date)} ·{" "}
-                  {formatPeruTime(game.start_time_utc)}
+                  {formatPeruGameDate(game.start_time_utc, game.game_date)} ·{" "}
+                  {formatPeruGameTime(game.start_time_utc)}
                 </p>
                 {game.status === "finished" ? (
                   <p className="text-xl font-black">
@@ -236,8 +295,8 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               {selected.homeTeam?.name ?? "Local"}
             </h2>
             <p className="mt-2 text-sm text-gray-400">
-              {formatPeruDateOnly(selected.game_date)} ·{" "}
-              {formatPeruTime(selected.start_time_utc)} ·{" "}
+              {formatPeruGameDate(selected.start_time_utc, selected.game_date)} ·{" "}
+              {formatPeruGameTime(selected.start_time_utc)} ·{" "}
               {statusLabel(selected.status)}
             </p>
             {selected.status === "finished" ? (
@@ -246,39 +305,23 @@ export function GamesDashboard({ data }: { data: GamesData }) {
               </p>
             ) : null}
 
-            <h3 className="mt-6 text-sm font-bold">Estadísticas individuales</h3>
-            {selectedStats.length === 0 ? (
+            <h3 className="mt-6 text-sm font-bold">Boxscore por equipo</h3>
+            {!boxscore || boxscore.home.rows.length + boxscore.away.rows.length === 0 ? (
               <p className="mt-3 text-sm text-gray-500">
                 No hay estadísticas individuales para este partido.
               </p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
-                <table className="w-full min-w-[620px] text-left text-xs">
-                  <thead className="text-gray-500">
-                    <tr>
-                      <th className="p-2">JUGADOR</th>
-                      <th className="p-2">MIN</th>
-                      <th className="p-2">PTS</th>
-                      <th className="p-2">REB</th>
-                      <th className="p-2">AST</th>
-                      <th className="p-2">STL</th>
-                      <th className="p-2">BLK</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {selectedStats.map((row) => (
-                      <tr key={`${row.game_id}-${row.player_id}`} className="border-t border-white/10">
-                        <td className="p-2 font-semibold">{row.playerName}</td>
-                        <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
-                        <td className="p-2">{row.points ?? "—"}</td>
-                        <td className="p-2">{row.rebounds ?? "—"}</td>
-                        <td className="p-2">{row.assists ?? "—"}</td>
-                        <td className="p-2">{row.steals ?? "—"}</td>
-                        <td className="p-2">{row.blocks ?? "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="mt-3 grid gap-6 xl:grid-cols-2">
+                <TeamBoxscoreTable
+                  title={boxscore.home.teamName}
+                  sideLabel="EQUIPO LOCAL"
+                  rows={boxscore.home.rows}
+                />
+                <TeamBoxscoreTable
+                  title={boxscore.away.teamName}
+                  sideLabel="EQUIPO VISITANTE"
+                  rows={boxscore.away.rows}
+                />
               </div>
             )}
           </section>

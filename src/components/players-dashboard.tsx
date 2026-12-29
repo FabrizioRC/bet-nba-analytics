@@ -13,7 +13,14 @@ import type {
 } from "@/lib/platform-data";
 import type { InjurySnapshotRow } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateOnly, formatPeruDateTime } from "@/lib/date-time";
+import {
+  currentPlayersCatalog,
+} from "@/lib/players-catalog";
+import {
+  formatPeruDateFromInstant,
+  formatPeruDateOnly,
+  formatPeruDateTime,
+} from "@/lib/date-time";
 
 function injuryLabel(status: string): string {
   const normalized = status.toLowerCase();
@@ -49,7 +56,9 @@ function recentValues(
 ): number[] {
   return [...rows]
     .sort((left, right) =>
-      (right.gameDate ?? "").localeCompare(left.gameDate ?? ""),
+      (right.gameStartTimeUtc ?? right.gameDate ?? "").localeCompare(
+        left.gameStartTimeUtc ?? left.gameDate ?? "",
+      ),
     )
     .map((row) => row[field])
     .filter((value): value is number => value !== null);
@@ -197,12 +206,18 @@ function PlayerDetail({
             <tbody>
               {[...rows]
                 .sort((left, right) =>
-                  (right.gameDate ?? "").localeCompare(left.gameDate ?? ""),
+                  (right.gameStartTimeUtc ?? right.gameDate ?? "").localeCompare(
+                    left.gameStartTimeUtc ?? left.gameDate ?? "",
+                  ),
                 )
                 .slice(0, 15)
                 .map((row) => (
                   <tr key={row.game_id} className="border-t border-white/10">
-                    <td className="p-2">{formatPeruDateOnly(row.gameDate ?? null)}</td>
+                    <td className="p-2">
+                      {row.gameStartTimeUtc
+                        ? formatPeruDateFromInstant(row.gameStartTimeUtc)
+                        : formatPeruDateOnly(row.gameDate ?? null)}
+                    </td>
                     <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
                     <td className="p-2">{row.points ?? "—"}</td>
                     <td className="p-2">{row.rebounds ?? "—"}</td>
@@ -235,17 +250,24 @@ export function PlayersDashboard({ data }: { data: PlayersData }) {
     () => new Map(data.teams.map((item) => [item.id, item])),
     [data.teams],
   );
+  // Catálogo principal: exclusivamente jugadores actuales y activos.
+  // Criterio principal: players.is_active. Se priorizan los activos con
+  // equipo asignado al ordenar.
+  const activePlayers = useMemo(
+    () => currentPlayersCatalog(data.players),
+    [data.players],
+  );
   const positions = useMemo(
     () =>
-      [...new Set(data.players.map((player) => player.position))]
+      [...new Set(activePlayers.map((player) => player.position))]
         .filter((value): value is string => value !== null)
         .sort(),
-    [data.players],
+    [activePlayers],
   );
 
   const filtered = useMemo(
     () =>
-      data.players.filter((player) => {
+      activePlayers.filter((player) => {
         if (
           search &&
           !player.full_name.toLowerCase().includes(search.toLowerCase())
@@ -265,7 +287,7 @@ export function PlayersDashboard({ data }: { data: PlayersData }) {
         }
         return true;
       }),
-    [data.players, search, team, position],
+    [activePlayers, search, team, position],
   );
 
   const pageSize = 25;

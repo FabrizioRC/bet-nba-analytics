@@ -333,6 +333,61 @@ def upsert_season_stats(
     return upserted, errors, failed_records
 
 
+def prune_stale_season_rows(
+    client: Client,
+    season: str,
+    season_type: str,
+    kept_keys: set[tuple[str, str]],
+) -> tuple[int, list[str]]:
+    """Elimina filas de temporada que la fuente oficial ya no reporta.
+
+    Tras un upsert completo con LeagueDashPlayerStats, `kept_keys` contiene los
+    pares (player_id, team_id) que el oficial reporta hoy para esa temporada y
+    tipo. Cualquier otra fila (p. ej. un equipo anterior de un jugador
+    traspasado) es obsoleta y se elimina para no mezclar equipos.
+    """
+    deleted = 0
+    errors: list[str] = []
+
+    def request() -> Any:
+        return (
+            client.table("player_season_stats")
+            .select("id,player_id,team_id")
+            .eq("season", season)
+            .eq("season_type", season_type)
+            .execute()
+        )
+
+    try:
+        response = retry(request, f"filas player_season_stats {season} {season_type}")
+    except Exception as error:  # noqa: BLE001
+        return 0, [f"No se pudieron leer filas de temporada: {error}"]
+
+    stale_ids = [
+        row["id"]
+        for row in (response.data or [])
+        if (str(row.get("player_id")), str(row.get("team_id"))) not in kept_keys
+    ]
+    for start in range(0, len(stale_ids), UPSERT_BATCH_SIZE):
+        batch = stale_ids[start : start + UPSERT_BATCH_SIZE]
+
+        def delete_request() -> Any:
+            return (
+                client.table("player_season_stats")
+                .delete()
+                .in_("id", batch)
+                .execute()
+            )
+
+        try:
+            retry(delete_request, f"eliminar filas temporada obsoletas {season}")
+            deleted += len(batch)
+        except Exception as error:  # noqa: BLE001
+            errors.append(f"No se pudieron eliminar filas de temporada obsoletas: {error}")
+
+    return deleted, errors
+
+
 def source_season_stats_from_game_logs(
     client: Client,
     season: str,
@@ -601,6 +656,23 @@ def run_ingestion(
         )
         errors = validation_errors + upsert_errors
         failed = len(validation_errors) + failed_records
+
+        # Solo en una pasada completa con la fuente oficial (no con limit/
+        # offset y no con el agregado de respaldo) se podan las filas que la
+        # fuente ya no reporta para esa temporada/tipo.
+        pruned = 0
+        if (
+            source == "stats.nba.com"
+            and limit == 0
+            and offset == 0
+            and rows
+            and not errors
+        ):
+            kept_keys = {(row["player_id"], row["team_id"]) for row in rows}
+            pruned, prune_errors = prune_stale_season_rows(
+                client, season, season_type, kept_keys
+            )
+            errors.extend(prune_errors)
         status = "success" if not errors else "partial"
         if upserted == 0 and errors:
             status = "failed"
@@ -616,6 +688,7 @@ def run_ingestion(
             "skipped_no_team": len(skipped),
             "players_mapped": len(players_by_external_id),
             "teams_mapped": len(teams_by_external_id),
+            "pruned_rows": pruned,
             "error_samples": errors[:10],
         }
         update_ingestion_log(

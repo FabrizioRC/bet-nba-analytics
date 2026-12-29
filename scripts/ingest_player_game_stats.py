@@ -168,6 +168,7 @@ def espn_boxscore_player_stats(
     players_by_name: Mapping[str, list[int]],
     teams_by_external_id: Mapping[int, str],
     team_abbreviation_to_external: Mapping[str, int],
+    players_team_by_external_id: Mapping[int, str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Convierte el boxscore de ESPN al formato interno de `player_stats`.
 
@@ -239,15 +240,24 @@ def espn_boxscore_player_stats(
             fg_made, fg_att = split_pair("FG")
             three_made, three_att = split_pair("3PT")
             ft_made, ft_att = split_pair("FT")
-            points = parse_optional_int(field("PTS")) if not did_not_play else None
-            rebounds = parse_optional_int(field("REB")) if not did_not_play else None
-            assists = parse_optional_int(field("AST")) if not did_not_play else None
-            steals = parse_optional_int(field("STL")) if not did_not_play else None
-            blocks = parse_optional_int(field("BLK")) if not did_not_play else None
-            turnovers = parse_optional_int(field("TO")) if not did_not_play else None
-            oreb = parse_optional_int(field("OREB")) if not did_not_play else None
-            dreb = parse_optional_int(field("DREB")) if not did_not_play else None
-            fouls = parse_optional_int(field("PF")) if not did_not_play else None
+            # Normalización DNP acorde a la fuente oficial (BoxScoreTraditionalV3):
+            # un jugador que no juega queda con 0 en pts/reb/ast/stl/blk/tov,
+            # 0 en tiros y minutos vacío (None). No se dejan en null como si la
+            # estadística se desconociera.
+            if did_not_play:
+                points = rebounds = assists = steals = blocks = turnovers = 0
+                oreb = dreb = fouls = 0
+                fg_made = fg_att = three_made = three_att = ft_made = ft_att = 0
+            else:
+                points = parse_optional_int(field("PTS"))
+                rebounds = parse_optional_int(field("REB"))
+                assists = parse_optional_int(field("AST"))
+                steals = parse_optional_int(field("STL"))
+                blocks = parse_optional_int(field("BLK"))
+                turnovers = parse_optional_int(field("TO"))
+                oreb = parse_optional_int(field("OREB"))
+                dreb = parse_optional_int(field("DREB"))
+                fouls = parse_optional_int(field("PF"))
             plus_minus_text = str(field("+/-", "") or "").strip()
             plus_minus = None
             if plus_minus_text:
@@ -261,6 +271,22 @@ def espn_boxscore_player_stats(
             person_id: int | None = None
             if len(candidates) == 1:
                 person_id = candidates[0]
+            elif len(candidates) > 1:
+                # Homónimos (p. ej. dos "Brandon Williams"): se desempata por la
+                # plantilla actual del jugador (pista), SOLO si exactamente uno
+                # de los candidatos pertenece al equipo que figura en esta
+                # fila del boxscore. Si no hay un único candidato, no se elige.
+                team_internal_id = team_abbr_to_internal.get(abbreviation)
+                if team_internal_id and players_team_by_external_id:
+                    matching = [
+                        candidate
+                        for candidate in candidates
+                        if players_team_by_external_id.get(candidate)
+                        and str(players_team_by_external_id.get(candidate))
+                        == str(team_internal_id)
+                    ]
+                    if len(matching) == 1:
+                        person_id = matching[0]
             rows.append(
                 {
                     "gameId": None,  # se rellena en el llamador con el gameId de Supabase
@@ -346,6 +372,29 @@ def validate_player_game_stat(
 
     player_id = players_by_external_id.get(player_external_id)
     team_id = teams_by_external_id.get(team_external_id)
+
+    # Gate de integridad partido-jugador-equipo: la fuente provee los dos
+    # equipos del partido (homeTeamId/awayTeamId en BoxScoreTraditionalV3).
+    # Si el teamId del jugador no es local ni visitante, la fila es inválida:
+    # se rechaza, nunca se reasigna al equipo actual del jugador.
+    home_team_external = source_stat.get("homeTeamId")
+    away_team_external = source_stat.get("awayTeamId")
+    if home_team_external not in (None, "") and away_team_external not in (None, ""):
+        try:
+            allowed_team_externals = (
+                int(home_team_external),
+                int(away_team_external),
+            )
+        except (TypeError, ValueError):
+            allowed_team_externals = ()
+        if allowed_team_externals and team_external_id not in allowed_team_externals:
+            return (
+                None,
+                f"Partido {game_external_id}: teamId {team_external_id} no es "
+                f"local ({home_team_external}) ni visitante ({away_team_external}) "
+                f"del jugador {player_external_id}",
+            )
+
     if player_id is None:
         return (
             None,
@@ -501,6 +550,62 @@ def build_player_game_stats_rows(
     return rows, errors, skipped
 
 
+def prune_stale_game_rows(
+    client: Client,
+    game_id: str,
+    kept_player_ids: set[str],
+) -> tuple[int, list[str]]:
+    """Elimina filas de un partido que ya no existen en la fuente oficial.
+
+    Solo se llama tras reprocesar un partido con éxito y con la fuente
+    primaria (BoxScoreTraditionalV3), de modo que `kept_player_ids` es el
+    conjunto exacto de jugadores del boxscore oficial. Así desaparecen
+    jugadores extra que arrastró una ingesta previa (p. ej. emparejamiento
+    ESPN erróneo), sin tocar filas de otros partidos.
+    """
+    deleted = 0
+    errors: list[str] = []
+
+    def request() -> Any:
+        return (
+            client.table("player_game_stats")
+            .select("id,player_id")
+            .eq("game_id", game_id)
+            .execute()
+        )
+
+    try:
+        response = retry(request, f"filas existentes partido {game_id}")
+    except Exception as error:  # noqa: BLE001
+        return 0, [f"No se pudieron leer filas del partido {game_id}: {error}"]
+
+    stale_ids = [
+        row["id"]
+        for row in (response.data or [])
+        if str(row.get("player_id")) not in kept_player_ids
+    ]
+    for start in range(0, len(stale_ids), UPSERT_BATCH_SIZE):
+        batch = stale_ids[start : start + UPSERT_BATCH_SIZE]
+
+        def delete_request() -> Any:
+            return (
+                client.table("player_game_stats")
+                .delete()
+                .in_("id", batch)
+                .execute()
+            )
+
+        try:
+            retry(delete_request, f"eliminar filas obsoletas partido {game_id}")
+            deleted += len(batch)
+        except Exception as error:  # noqa: BLE001
+            errors.append(
+                f"No se pudieron eliminar filas obsoletas del partido {game_id}: {error}"
+            )
+
+    return deleted, errors
+
+
 def upsert_player_game_stats(
     client: Client,
     rows: list[dict[str, Any]],
@@ -642,6 +747,8 @@ class _EspnMatchContext:
         # Todos los jugadores (activos + históricos) para buscar por nombre,
         # aunque solo se guardarán filas de los que existan en players.
         self.players_by_name: dict[str, list[int]] = defaultdict(list)
+        # external_id -> team_id interno actual (solo pista para desempatar homónimos).
+        self.players_team_by_external_id: dict[int, str | None] = {}
         self.players_by_id: dict[str, int] = {}
         start = 0
         while True:
@@ -650,7 +757,7 @@ class _EspnMatchContext:
             def request() -> Any:
                 return (
                     client.table("players")
-                    .select("id,external_id,full_name")
+                    .select("id,external_id,full_name,team_id")
                     .order("external_id")
                     .range(start, end)
                     .execute()
@@ -663,6 +770,9 @@ class _EspnMatchContext:
             for row in page:
                 external_id = int(row["external_id"])
                 self.players_by_id[str(row["id"])] = external_id
+                self.players_team_by_external_id[external_id] = (
+                    str(row["team_id"]) if row.get("team_id") else None
+                )
                 self.players_by_name[_normalize_name(row["full_name"])].append(
                     external_id
                 )
@@ -808,6 +918,7 @@ def fetch_game_stats_with_fallback(
         espn_context.players_by_name,
         teams_by_external_id,
         espn_context.team_abbreviation_to_external,
+        espn_context.players_team_by_external_id,
     )
     for row in stats:
         row["gameId"] = game_external_id
@@ -930,6 +1041,20 @@ def run_ingestion(
             all_rows,
         )
         errors.extend(upsert_errors)
+
+        # Si se reprocesa un partido concreto con la fuente primaria oficial,
+        # se eliminan las filas que esa fuente no contiene (jugadores extra
+        # arrastrados por un emparejamiento previo). Solo si ese partido se
+        # procesó sin error y con stats.nba.com, nunca tras un fallo parcial.
+        pruned = 0
+        if game_id and len(games) == 1 and not games_failed and all_rows:
+            rows_info = results[0]
+            if rows_info[3] == "stats.nba.com":
+                kept_player_ids = {row["player_id"] for row in all_rows}
+                pruned, prune_errors = prune_stale_game_rows(
+                    client, games[0]["id"], kept_player_ids
+                )
+                errors.extend(prune_errors)
         failed = validation_failed + games_failed + failed_records
         status = "success" if not errors else "partial"
         if upserted == 0 and errors:
@@ -946,6 +1071,7 @@ def run_ingestion(
             "skipped_missing_players": len(skipped_missing_players),
             "players_mapped": len(players_by_external_id),
             "teams_mapped": len(teams_by_external_id),
+            "pruned_rows": pruned,
             "error_samples": errors[:10],
         }
         update_ingestion_log(
@@ -1042,7 +1168,7 @@ def run_dry_run(
             time.sleep(request_delay)
 
     LOGGER.info(
-        "Dry-run: partidos=%s, fuentes=%s, filas_validas=%s, "
+        "Dry-run: partidos=%s, fuentes=%s, filas_fuente=%s, filas_validas=%s, "
         "errores=%s, omitidos_jugador_no_existente=%s",
         len(games),
         dict(source_counts),

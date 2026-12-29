@@ -1,4 +1,7 @@
 import { createClient } from "@/lib/server";
+import {
+  buildGamePlayerStats,
+} from "@/lib/game-stats";
 
 type PageResult<T> = {
   data: T[] | null;
@@ -124,7 +127,14 @@ export type PlatformGame = GameRow & {
 };
 export type PlatformGameStat = PlayerGameStatRow & {
   playerName: string;
+  /** Equipo con el que jugó ese partido (de player_game_stats.team_id, nunca players.team_id). */
+  teamName: string;
+  teamAbbreviation: string;
+  isHomeTeam: boolean;
+  /** Día de juego oficial (ET) del partido. */
   gameDate?: string;
+  /** Instante UTC de inicio del partido (fuente cronológica; fecha Perú se deriva de aquí). */
+  gameStartTimeUtc?: string | null;
 };
 
 export type DashboardData = {
@@ -435,7 +445,6 @@ export async function loadGamesData(): Promise<GamesData> {
       const result = await supabase
         .from("players")
         .select("id,external_id,full_name,first_name,last_name,team_id,position,is_active")
-        .eq("is_active", true)
         .order("id")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
@@ -457,10 +466,13 @@ export async function loadGamesData(): Promise<GamesData> {
 
   const teamsById = new Map(teams.map((team) => [team.id, team]));
   const playersById = new Map(players.map((player) => [player.id, player]));
-  const playerStats = gameStats.map((row) => ({
-    ...row,
-    playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-  }));
+
+  // IMPORTANTE: el cruce partido↔jugador↔equipo se hace por ids
+  // (game_id / player_id / team_id). El equipo del jugador en un partido es
+  // SIEMPRE player_game_stats.team_id; players.team_id (plantilla actual) no
+  // se usa como equipo histórico.
+  const { statsByGame } = buildGamePlayerStats(games, gameStats, playersById, teamsById);
+  const playerStats: PlatformGameStat[] = [...statsByGame.values()].flat();
 
   return {
     games: games.map((game) => ({
@@ -476,7 +488,11 @@ export async function loadGamesData(): Promise<GamesData> {
 
 export async function loadPlayersData(): Promise<PlayersData> {
   const supabase = await createClient();
-  const [players, teams, seasonStats, gameStats, games, injurySnapshots] =
+  // Catálogo de Jugadores: solo jugadores actuales y activos. Se sigue
+  // consultando la tabla completa en `allPlayers` para resolver los nombres de
+  // jugadores históricos que aparecen en boxscores/estadísticas sin perder el
+  // historial (los históricos no se borran de Supabase).
+  const [players, allPlayers, teams, seasonStats, gameStats, games, injurySnapshots] =
     await Promise.all([
     fetchPagedRows<PlayerRow>(async (from, to) => {
       const result = await supabase
@@ -486,6 +502,16 @@ export async function loadPlayersData(): Promise<PlayersData> {
         )
         .eq("is_active", true)
         .order("full_name")
+        .range(from, to);
+      return { data: result.data as PlayerRow[] | null, error: result.error };
+    }),
+    fetchPagedRows<PlayerRow>(async (from, to) => {
+      const result = await supabase
+        .from("players")
+        .select(
+          "id,external_id,full_name,first_name,last_name,team_id,position,is_active",
+        )
+        .order("id")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
     }),
@@ -547,17 +573,23 @@ export async function loadPlayersData(): Promise<PlayersData> {
     }),
   ]);
 
-  const playersById = new Map(players.map((player) => [player.id, player]));
+  const teamsById = new Map(teams.map((team) => [team.id, team]));
+  // Nombres de todos los jugadores (activos e históricos) para no perder el
+  // nombre en boxscores históricos; el catálogo visible sigue siendo `players`.
+  const allPlayersById = new Map(allPlayers.map((player) => [player.id, player]));
   const gamesById = new Map(games.map((game) => [game.id, game]));
+  const { statsByGame } = buildGamePlayerStats(games, gameStats, allPlayersById, teamsById);
+  const activePlayerIds = new Set(players.map((player) => player.id));
   return {
     players,
     teams,
     seasons: [...new Set(seasonStats.map((row) => row.season))].sort().reverse(),
-    seasonStats,
-    gameStats: gameStats.map((row) => ({
+    // Ranking de temporada del catálogo actual: solo jugadores activos.
+    seasonStats: seasonStats.filter((row) => activePlayerIds.has(row.player_id)),
+    gameStats: [...statsByGame.values()].flat().map((row) => ({
       ...row,
-      playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
       gameDate: gamesById.get(row.game_id)?.game_date,
+      gameStartTimeUtc: gamesById.get(row.game_id)?.start_time_utc ?? null,
     })),
     injurySnapshots,
   };
@@ -621,7 +653,6 @@ export async function loadTeamsData(): Promise<TeamsData> {
         .select(
           "id,external_id,full_name,first_name,last_name,team_id,position,is_active",
         )
-        .eq("is_active", true)
         .order("full_name")
         .range(from, to);
       return { data: result.data as PlayerRow[] | null, error: result.error };
@@ -665,6 +696,7 @@ export async function loadTeamsData(): Promise<TeamsData> {
   ]);
   const teamsById = new Map(teams.map((team) => [team.id, team]));
   const playersById = new Map(players.map((player) => [player.id, player]));
+  const { statsByGame } = buildGamePlayerStats(games, playerStats, playersById, teamsById);
   return {
     teams,
     players,
@@ -673,10 +705,7 @@ export async function loadTeamsData(): Promise<TeamsData> {
       awayTeam: teamsById.get(game.away_team_id) ?? null,
       homeTeam: teamsById.get(game.home_team_id) ?? null,
     })),
-    playerStats: playerStats.map((row) => ({
-      ...row,
-      playerName: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-    })),
+    playerStats: [...statsByGame.values()].flat(),
     injurySnapshots,
   };
 }

@@ -9,7 +9,14 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA_VERSION = "2.0"
+from feed_quality import (
+    RELIABILITY_CONFIRMED,
+    assess_injury_note,
+    availability_label,
+    clean_scalar,
+)
+
+SCHEMA_VERSION = "2.1"
 RECENT_GAMES_LIMIT = 15
 COUNTING_MARKETS = ("PTS", "REB", "AST", "PRA", "PR", "PA", "RA")
 MARKET_FIELDS = {
@@ -145,17 +152,20 @@ def game_log_entry(
     *,
     game_id: str,
     game_date: str | None,
+    team: str | None = None,
     opponent: str | None,
     is_home: bool | None,
     result: str | None,
     row: dict[str, Any],
 ) -> dict[str, Any]:
+    """Una fila del historial. ``team`` es el equipo con el que se jugó ESE partido."""
     values = market_values(row)
     minutes = number_or_none(row.get("minutes"))
     did_not_play = bool(row.get("did_not_play")) or minutes is None
     entry: dict[str, Any] = {
         "game_id": game_id,
         "date": game_date[:10] if game_date else None,
+        "team": clean_scalar(team),
         "opponent": opponent,
         "home": is_home,
         "result": result,
@@ -241,16 +251,25 @@ def build_availability(
     *,
     stale_after_hours: float = 12,
     now_utc: str | None = None,
+    assessment_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Disponibilidad del jugador según el último reporte de lesiones.
+
+    ``available`` conserva su significado original (deriva solo del estado de
+    ESPN). ``available_confirmed`` solo es ``True``/``False`` cuando la nota se
+    contrastó y es vigente y coherente; si no, es ``None`` (no confirmado).
+    """
     if not injury:
         return {
             "status": "unknown",
             "available": None,
+            "available_confirmed": None,
             "detail": "Sin reporte de lesiones",
             "source": None,
             "updated_at": None,
             "previous_status": None,
             "stale": None,
+            "assessment": None,
         }
     status = injury.get("status")
     stale = None
@@ -267,9 +286,30 @@ def build_availability(
             stale = (now - then).total_seconds() / 3600 > stale_after_hours
         except ValueError:
             stale = None
+
+    assessment = None
+    available_confirmed: bool | None = None
+    if is_available_status(status):
+        # Sin lesión reportada: no hay nota que contrastar.
+        available_confirmed = True
+    else:
+        context = assessment_context or {}
+        assessment = assess_injury_note(
+            status=status,
+            reason=injury.get("reason"),
+            now_utc=now_utc,
+            note_published_at=injury.get("note_published_at"),
+            game_day=context.get("game_day"),
+            team_abbreviation=context.get("team_abbreviation"),
+            upcoming_opponent=context.get("upcoming_opponent"),
+            teams=context.get("teams"),
+        )
+        if assessment["reliability"] == RELIABILITY_CONFIRMED:
+            available_confirmed = False if is_out_status(status) else None
     return {
         "status": status,
         "available": is_available_status(status),
+        "available_confirmed": available_confirmed,
         "detail": describe_status(status),
         "designation": injury.get("designation"),
         "reason": injury.get("reason"),
@@ -278,6 +318,7 @@ def build_availability(
         "updated_at": injury.get("snapshot_at"),
         "previous_status": injury.get("previous_status"),
         "stale": stale,
+        "assessment": assessment,
     }
 
 
@@ -298,24 +339,48 @@ def latest_injury_by_player(rows: list[dict[str, Any]]) -> dict[str, dict[str, A
     return result
 
 
-def build_injuries_section(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Players with a real report (out/doubtful/questionable/probable...)."""
+def build_injuries_section(
+    rows: list[dict[str, Any]],
+    *,
+    now_utc: str | None = None,
+    game_day: str | None = None,
+    teams: list[dict[str, Any]] | None = None,
+    upcoming_opponents: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Jugadores con un reporte real (out/doubtful/questionable/probable...).
+
+    Cada reporte incluye ``assessment``: contraste entre el estado de ESPN, el
+    texto de la nota, su fecha de publicación (si existe) y el partido al que
+    se refiere. ``upcoming_opponents`` mapea abreviatura de equipo -> rival de hoy.
+    """
     latest = latest_injury_by_player(rows)
     reports: list[dict[str, Any]] = []
     for row in latest.values():
         status = row.get("status")
         if is_available_status(status):
             continue
+        team_abbreviation = row.get("team_abbreviation")
+        assessment = assess_injury_note(
+            status=status,
+            reason=row.get("reason"),
+            now_utc=now_utc,
+            note_published_at=row.get("note_published_at"),
+            game_day=game_day,
+            team_abbreviation=team_abbreviation,
+            upcoming_opponent=(upcoming_opponents or {}).get(team_abbreviation or ""),
+            teams=teams,
+        )
         reports.append(
             {
                 "name": row.get("name"),
                 "player_id": row.get("external_id"),
-                "team": row.get("team_abbreviation"),
+                "team": team_abbreviation,
                 "status": status,
                 "detail": describe_status(status),
                 "reason": row.get("reason"),
                 "updated_at": row.get("snapshot_at"),
                 "source": row.get("source"),
+                "assessment": assessment,
             }
         )
     reports.sort(key=lambda item: (str(item.get("team") or ""), str(item.get("name") or "")))
@@ -366,6 +431,9 @@ def build_player_section(
     recent_games: list[dict[str, Any]],
     injury: dict[str, Any] | None,
     now_utc: str | None,
+    game_day: str | None = None,
+    teams_index: list[dict[str, Any]] | None = None,
+    assessment_opponent: str | None = None,
 ) -> dict[str, Any]:
     recent = recent_games[:RECENT_GAMES_LIMIT]
     last_5, _ = summarize_last_games(recent, 5)
@@ -390,7 +458,16 @@ def build_player_section(
         else None,
         "home": is_home,
         "game_id": game_id,
-        "availability": build_availability(injury, now_utc=now_utc),
+        "availability": build_availability(
+            injury,
+            now_utc=now_utc,
+            assessment_context={
+                "game_day": game_day,
+                "team_abbreviation": (team or {}).get("abbreviation"),
+                "upcoming_opponent": assessment_opponent or (opponent or {}).get("abbreviation"),
+                "teams": teams_index,
+            },
+        ),
         "season": performance_from_season_row(season_row),
         "season_type": season_type,
         "last_5": last_5,
@@ -448,16 +525,26 @@ def build_summary(data: dict[str, Any]) -> str:
     lines.append("LESIONES / DISPONIBILIDAD (último reporte por jugador)")
     if not injuries:
         lines.append("- Sin lesiones reportadas.")
+    lines.append(
+        "Fiabilidad de cada nota: confirmado = estado y texto coinciden y la nota es vigente; "
+        "incierto = contradicción, nota sin fecha verificable o texto de recuperación; "
+        "desactualizado = la nota habla de otro día/rival o es antigua."
+    )
     for injury in injuries:
+        assessment = injury.get("assessment") or {}
+        reliability = assessment.get("reliability")
+        reasons = ", ".join(assessment.get("reasons") or [])
         lines.append(
             f"- {injury.get('name')} ({injury.get('team')}) | {injury.get('detail')} | "
-            f"{injury.get('reason') or 'sin motivo'} | {injury.get('updated_at') or 'sin hora'}"
+            f"{injury.get('reason') or 'sin motivo'} | snapshot {injury.get('updated_at') or 'sin hora'} | "
+            f"nota publicada: {assessment.get('note_published_at') or 'fecha n/d'} | "
+            f"fiabilidad: {reliability or 'n/d'}" + (f" ({reasons})" if reasons else "")
         )
 
     lines.append("")
     lines.append("JUGADORES DE LA JORNADA — TEMPORADA, ÚLTIMOS 5/10/15 Y PARTIDO A PARTIDO")
     lines.append(
-        "Formato log: FECHA vs RIVAL (L=local, V=visitante) | TITULAR/SUPLENTE | "
+        "Formato log: FECHA [EQUIPO CON EL QUE JUGÓ] vs RIVAL (L=local, V=visitante) | TITULAR/SUPLENTE | "
         "MIN | PTS REB AST | STL BLK TOV | PRA PR PA RA (= combinados)"
     )
     today = [player for player in players if player.get("plays_today")]
@@ -477,7 +564,8 @@ def build_summary(data: dict[str, Any]) -> str:
         availability = player.get("availability") or {}
 
         lines.append(
-            f"- {player.get('name')} | {team} vs {opponent} ({side}) | {availability.get('detail')} | "
+            f"- {player.get('name')} | {team} vs {opponent} ({side}) | "
+            f"{availability_label(availability.get('detail'), availability.get('assessment'))} | "
             f"Temporada {triple(player.get('season'))} PTS/REB/AST | "
             f"5J {triple(player.get('last_5'))} | 10J {triple(player.get('last_10'))} | "
             f"15J {triple(player.get('last_15'))}" +
@@ -486,12 +574,12 @@ def build_summary(data: dict[str, Any]) -> str:
         for game in player.get("last_15_games") or []:
             if game.get("did_not_play"):
                 lines.append(
-                    f"    {game.get('date')} vs {game.get('opponent') or '?'} | NO JUGÓ"
+                    f"    {game.get('date')} [{game.get('team') or '?'}] vs {game.get('opponent') or '?'} | NO JUGÓ"
                 )
                 continue
             location = "L" if game.get("home") is True else "V" if game.get("home") is False else "-"
             lines.append(
-                f"    {game.get('date')} vs {game.get('opponent') or '?'} ({location}) | "
+                f"    {game.get('date')} [{game.get('team') or '?'}] vs {game.get('opponent') or '?'} ({location}) | "
                 f"{'TITULAR' if game.get('started') else 'SUPLENTE'} | MIN {game.get('minutes')} | "
                 f"PTS {game.get('points')} REB {game.get('rebounds')} AST {game.get('assists')} | "
                 f"STL {game.get('steals')} BLK {game.get('blocks')} TOV {game.get('turnovers')} | "
@@ -506,7 +594,8 @@ def build_summary(data: dict[str, Any]) -> str:
             team = (player.get("team") or {}).get("abbreviation") or "—"
             availability = player.get("availability") or {}
             lines.append(
-                f"- {player.get('name')} | {team} | {availability.get('detail')} | "
+                f"- {player.get('name')} | {team} | "
+                f"{availability_label(availability.get('detail'), availability.get('assessment'))} | "
                 f"Temporada {triple(player.get('season'))} PTS/REB/AST | "
                 f"5J {triple(player.get('last_5'))} | 10J {triple(player.get('last_10'))} | "
                 f"15J {triple(player.get('last_15'))}"

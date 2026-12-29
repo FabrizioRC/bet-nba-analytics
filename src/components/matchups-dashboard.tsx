@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateOnly, formatPeruDateTime } from "@/lib/date-time";
+import { formatPeruDateTime, formatPeruGameDate } from "@/lib/date-time";
+import { buildPlayerMatchupHistory } from "@/lib/matchup-history";
 import type { GamesData } from "@/lib/platform-data";
 import type { TrendPlayer } from "@/lib/trends";
 
@@ -62,7 +63,11 @@ export function MatchupsDashboard({
             (game.home_team_id === player.teamId ||
               game.away_team_id === player.teamId),
         )
-        .sort((left, right) => left.game_date.localeCompare(right.game_date)),
+        .sort((left, right) =>
+          (left.start_time_utc ?? left.game_date).localeCompare(
+            right.start_time_utc ?? right.game_date,
+          ),
+        ),
     [data.games, player],
   );
   const selectedGame =
@@ -91,31 +96,22 @@ export function MatchupsDashboard({
               game.home_team_id === opponentId)),
       )
       .sort((left, right) =>
-        right.game_date.localeCompare(left.game_date),
+        (right.start_time_utc ?? right.game_date).localeCompare(
+          left.start_time_utc ?? left.game_date,
+        ),
       )
       .slice(0, 15);
   }, [data, player, opponentId]);
 
   const playerHistory = useMemo(() => {
     if (!player) return [];
-    return teamHistory
-      .map((game) => {
-        const stat = data.gameStats.find(
-          (row) =>
-            row.game_id === game.id &&
-            row.player_id === player.id,
-        );
-        return stat ? { game, stat } : null;
-      })
-      .filter(
-        (
-          item,
-        ): item is {
-          game: (typeof data.games)[number];
-          stat: (typeof data.gameStats)[number];
-        } => item !== null,
-      );
-  }, [data, player, teamHistory]);
+    // Historial del jugador vs rival: usa el equipo con el que jugó cada
+    // partido (stat.team_id), nunca su equipo actual para decidir el rival.
+    return buildPlayerMatchupHistory(data.games, data.gameStats, player.id, {
+      opponentId,
+      limit: 15,
+    });
+  }, [data.gameStats, data.games, player, opponentId]);
 
   const teamResults = teamHistory
     .map((game) => resultForGame(game, player?.teamId ?? ""))
@@ -174,7 +170,7 @@ export function MatchupsDashboard({
             <select value={gameId} onChange={(event) => setGameId(event.target.value)}>
               {games.map((option) => (
                 <option key={option.id} value={option.id}>
-                  {option.awayTeam?.abbreviation ?? "—"} @ {option.homeTeam?.abbreviation ?? "—"} · {formatPeruDateOnly(option.game_date)}
+                  {option.awayTeam?.abbreviation ?? "—"} @ {option.homeTeam?.abbreviation ?? "—"} · {formatPeruGameDate(option.start_time_utc, option.game_date)}
                 </option>
               ))}
             </select>
@@ -199,7 +195,7 @@ export function MatchupsDashboard({
                     {opponentTeam?.abbreviation ?? "—"}
                   </h2>
                   <p className="mt-1 text-sm text-slate-400">
-                    {formatPeruDateOnly(selectedGame.game_date)} ·{" "}
+                    {formatPeruGameDate(selectedGame.start_time_utc, selectedGame.game_date)} ·{" "}
                     {formatPeruDateTime(selectedGame.start_time_utc)}
                   </p>
                 </div>
@@ -282,7 +278,7 @@ export function MatchupsDashboard({
                 {playerHistory.slice(0, 8).map(({ game, stat }) => (
                   <div key={game.id} className="ranking-row">
                     <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-bold">{formatPeruDateOnly(game.game_date)}</span>
+                      <span className="block text-sm font-bold">{formatPeruGameDate(game.start_time_utc, game.game_date)}</span>
                       <span className="text-xs text-slate-500">{game.awayTeam?.abbreviation} @ {game.homeTeam?.abbreviation}</span>
                     </span>
                     <span className="text-xs font-bold text-orange-400">{stat.points ?? "—"} PTS</span>
@@ -316,7 +312,7 @@ export function MatchupsDashboard({
                     <div key={game.id} className="ranking-row">
                       <span className={`status-dot ${result?.won ? "is-success" : "is-warning"}`} />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-bold">{formatPeruDateOnly(game.game_date)}</span>
+                        <span className="block text-sm font-bold">{formatPeruGameDate(game.start_time_utc, game.game_date)}</span>
                         <span className="text-xs text-slate-500">{game.awayTeam?.abbreviation} @ {game.homeTeam?.abbreviation}</span>
                       </span>
                       <span className="text-sm font-black">

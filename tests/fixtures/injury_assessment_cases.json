@@ -1,0 +1,575 @@
+{
+  "description": "Casos compartidos por tests/test_feed_quality.py y tests/injury-assessment.test.ts. 'real:' usa notas reales de public/datos.json; 'synthetic:' prueba la lógica de fechas.",
+  "teams": [
+    {
+      "abbreviation": "ATL",
+      "name": "Atlanta Hawks",
+      "city": null
+    },
+    {
+      "abbreviation": "BOS",
+      "name": "Boston Celtics",
+      "city": null
+    },
+    {
+      "abbreviation": "BKN",
+      "name": "Brooklyn Nets",
+      "city": null
+    },
+    {
+      "abbreviation": "CHA",
+      "name": "Charlotte Hornets",
+      "city": null
+    },
+    {
+      "abbreviation": "CHI",
+      "name": "Chicago Bulls",
+      "city": null
+    },
+    {
+      "abbreviation": "CLE",
+      "name": "Cleveland Cavaliers",
+      "city": null
+    },
+    {
+      "abbreviation": "DAL",
+      "name": "Dallas Mavericks",
+      "city": null
+    },
+    {
+      "abbreviation": "DEN",
+      "name": "Denver Nuggets",
+      "city": null
+    },
+    {
+      "abbreviation": "DET",
+      "name": "Detroit Pistons",
+      "city": null
+    },
+    {
+      "abbreviation": "GSW",
+      "name": "Golden State Warriors",
+      "city": null
+    },
+    {
+      "abbreviation": "HOU",
+      "name": "Houston Rockets",
+      "city": null
+    },
+    {
+      "abbreviation": "IND",
+      "name": "Indiana Pacers",
+      "city": null
+    },
+    {
+      "abbreviation": "LAC",
+      "name": "LA Clippers",
+      "city": null
+    },
+    {
+      "abbreviation": "LAL",
+      "name": "Los Angeles Lakers",
+      "city": null
+    },
+    {
+      "abbreviation": "MEM",
+      "name": "Memphis Grizzlies",
+      "city": null
+    },
+    {
+      "abbreviation": "MIA",
+      "name": "Miami Heat",
+      "city": null
+    },
+    {
+      "abbreviation": "MIL",
+      "name": "Milwaukee Bucks",
+      "city": null
+    },
+    {
+      "abbreviation": "MIN",
+      "name": "Minnesota Timberwolves",
+      "city": null
+    },
+    {
+      "abbreviation": "NOP",
+      "name": "New Orleans Pelicans",
+      "city": null
+    },
+    {
+      "abbreviation": "NYK",
+      "name": "New York Knicks",
+      "city": null
+    },
+    {
+      "abbreviation": "OKC",
+      "name": "Oklahoma City Thunder",
+      "city": null
+    },
+    {
+      "abbreviation": "ORL",
+      "name": "Orlando Magic",
+      "city": null
+    },
+    {
+      "abbreviation": "PHI",
+      "name": "Philadelphia 76ers",
+      "city": null
+    },
+    {
+      "abbreviation": "PHX",
+      "name": "Phoenix Suns",
+      "city": null
+    },
+    {
+      "abbreviation": "POR",
+      "name": "Portland Trail Blazers",
+      "city": null
+    },
+    {
+      "abbreviation": "SAC",
+      "name": "Sacramento Kings",
+      "city": null
+    },
+    {
+      "abbreviation": "SAS",
+      "name": "San Antonio Spurs",
+      "city": null
+    },
+    {
+      "abbreviation": "TOR",
+      "name": "Toronto Raptors",
+      "city": null
+    },
+    {
+      "abbreviation": "UTA",
+      "name": "Utah Jazz",
+      "city": null
+    },
+    {
+      "abbreviation": "WAS",
+      "name": "Washington Wizards",
+      "city": null
+    }
+  ],
+  "cases": [
+    {
+      "id": "real:Draymond Green",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Green (abdomen) is probable for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "contradiccion",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "real:Caleb Wilson",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Wilson (hand) is listed as questionable for Saturday's game against Detroit.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "CHI",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "contradiccion",
+        "freshness": "desactualizada",
+        "freshness_basis": "referencia_a_otro_dia"
+      }
+    },
+    {
+      "id": "real:Jakob Poeltl",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Poeltl (oblique) is questionable for Saturday's game against Orlando.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "TOR",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "contradiccion",
+        "freshness": "desactualizada",
+        "freshness_basis": "referencia_a_otro_dia"
+      }
+    },
+    {
+      "id": "real:Dereck Lively II",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Lively (foot) has been cleared for full-contact practices and scrimmages.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "DAL",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "no_verificable",
+        "freshness_basis": "sin_fecha_de_publicacion"
+      }
+    },
+    {
+      "id": "real:Josh Green",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Green (ankle) was spotted participating in shooting drills during Tuesday's practice, per Shreyas Laddha of The Salt Lake Tribune.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "UTA",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "desactualizada",
+        "freshness_basis": "referencia_a_otro_dia"
+      }
+    },
+    {
+      "id": "real:Stephen Curry",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Day-To-Day",
+        "reason": "Curry (elbow) is questionable for Friday's game against Denver.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "confirmado",
+        "consistency": "consistente",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "real:Kon Knueppel",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Knueppel (hamstring) is listed as out for Monday's game against the 76ers.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "CHA",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "consistente",
+        "freshness": "desactualizada",
+        "freshness_basis": "referencia_a_otro_dia"
+      }
+    },
+    {
+      "id": "real:Maliq Brown",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Day-To-Day",
+        "reason": "Brown (back) scored eight points (3-3 FG, 2-2 3Pt) and added a rebound across 10 minutes off the bench in Saturday's 102-98 preseason loss to the Suns.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "SAS",
+        "upcoming_opponent": "NYK"
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "desactualizada",
+        "freshness_basis": "menciona_pretemporada"
+      }
+    },
+    {
+      "id": "real:Rui Hachimura",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Hachimura (illness) has been ruled out for Friday's game against the Warriors.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "DEN",
+        "upcoming_opponent": "GSW"
+      },
+      "expected": {
+        "reliability": "confirmado",
+        "consistency": "consistente",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "real:Joel Embiid",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Embiid (ankle) has been ruled out for Friday's game against the Lakers, per the official NBA injury report.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "PHI",
+        "upcoming_opponent": "LAL"
+      },
+      "expected": {
+        "reliability": "confirmado",
+        "consistency": "consistente",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "real:Jordan Miller",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Miller underwent surgery Wednesday to repair a torn left rotator cuff and will be re-evaluated in six months, per Law Murray of The Athletic.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "LAC",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "no_verificable",
+        "freshness_basis": "sin_fecha_de_publicacion"
+      }
+    },
+    {
+      "id": "real:Henri Veesaar",
+      "origin": "datos.json real (generado 2026-12-26T00:58)",
+      "input": {
+        "status": "Out",
+        "reason": "Veesaar was diagnosed with a torn right ACL and is expected to miss the 2026-27 season, the Hawks announced Monday.",
+        "now_utc": "2026-12-26T00:58:49.072585+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "ATL",
+        "upcoming_opponent": null
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "consistente",
+        "freshness": "no_verificable",
+        "freshness_basis": "sin_fecha_de_publicacion"
+      }
+    },
+    {
+      "id": "synthetic:fresca_consistente",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Smith (ankle) has been ruled out for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-25T15:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "confirmado",
+        "consistency": "consistente",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "synthetic:antigua_mismo_dia_semana",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Smith (ankle) has been ruled out for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-11T15:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "consistente",
+        "freshness": "desactualizada",
+        "freshness_basis": "nota_antigua"
+      }
+    },
+    {
+      "id": "synthetic:fecha_futura",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Smith (ankle) has been ruled out for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-26T15:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "consistente",
+        "freshness": "no_verificable",
+        "freshness_basis": "fecha_de_publicacion_futura"
+      }
+    },
+    {
+      "id": "synthetic:rival_distinto",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Smith (ankle) has been ruled out for Friday's game against the Lakers.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": null,
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "consistente",
+        "freshness": "desactualizada",
+        "freshness_basis": "rival_distinto_al_de_hoy"
+      }
+    },
+    {
+      "id": "synthetic:cirugia_dentro_de_plazo",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Jones underwent surgery Tuesday to repair a torn ligament and will be re-evaluated in approximately four months.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-11-15T12:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "vigente",
+        "freshness_basis": "dentro_del_plazo_de_reevaluacion"
+      }
+    },
+    {
+      "id": "synthetic:cirugia_plazo_superado",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": "Jones underwent surgery Tuesday to repair a torn ligament and will be re-evaluated in approximately four months.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-08-01T12:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "desactualizado",
+        "consistency": "sin_senal_en_texto",
+        "freshness": "desactualizada",
+        "freshness_basis": "plazo_de_reevaluacion_superado"
+      }
+    },
+    {
+      "id": "synthetic:day_to_day_questionable_fresca",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Day-To-Day",
+        "reason": "Curry (elbow) is questionable for Friday's game against Denver.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-25T10:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "confirmado",
+        "consistency": "consistente",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "synthetic:available_con_texto_de_lesion",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Available",
+        "reason": "Smith (ankle) is questionable for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-25T10:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "contradiccion",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    },
+    {
+      "id": "synthetic:sin_texto",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Out",
+        "reason": null,
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-25T10:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "sin_texto",
+        "freshness": "no_verificable",
+        "freshness_basis": "sin_nota"
+      }
+    },
+    {
+      "id": "synthetic:estado_questionable_texto_out",
+      "origin": "sintético: prueba de la lógica de fechas (los datos reales aún no traen fecha de nota)",
+      "input": {
+        "status": "Questionable",
+        "reason": "Smith (ankle) has been ruled out for Friday's game against the Nuggets.",
+        "now_utc": "2026-12-25T23:00:00+00:00",
+        "note_published_at": "2026-12-25T10:00:00Z",
+        "game_day": "2026-12-25",
+        "team_abbreviation": "GSW",
+        "upcoming_opponent": "DEN"
+      },
+      "expected": {
+        "reliability": "incierto",
+        "consistency": "contradiccion",
+        "freshness": "vigente",
+        "freshness_basis": "dia_y_rival_coinciden"
+      }
+    }
+  ]
+}
