@@ -101,3 +101,61 @@ test("ventanas últimos 5/10/15 usan los partidos más recientes", () => {
   assert.equal(result.metrics.PTS.average15, 8);
   assert.equal(result.recentSeries.PTS.length, 15);
 });
+test("ventanas parciales: con menos partidos usa los válidos existentes y reporta la muestra", () => {
+  // Solo 4 partidos válidos (Devin Carter-like)
+  const values = [
+    gameValue("g1", "2026-12-10T23:00:00+00:00", "det", 0),
+    gameValue("g2", "2026-12-12T23:00:00+00:00", "det", 2),
+    gameValue("g3", "2026-12-14T23:00:00+00:00", "det", 4),
+    gameValue("g4", "2026-12-16T23:00:00+00:00", "det", 0),
+  ];
+  const result = computeTrendDetails(player, "2026-27", values, [], teams);
+  const m = result.metrics.PTS;
+  // Últimos 5 usa los 4 válidos, no null
+  assert.equal(m.samples.w5, 4);
+  assert.equal(m.average5, 1.5);
+  assert.equal(m.windows.w5.complete, false);
+  assert.equal(m.windows.w5.median, 1);
+  assert.equal(m.windows.w5.max, 4);
+  assert.equal(m.windows.w5.min, 0);
+  // Últimos 10 y 15: misma muestra de 4, no null
+  assert.equal(m.samples.w10, 4);
+  assert.equal(m.samples.w15, 4);
+  assert.equal(m.average10, 1.5);
+  // Sin partidos válidos: null y muestra 0
+  const none = computeTrendDetails(player, "2026-27", [], [], teams);
+  assert.equal(none.metrics.PTS.average5, null);
+  assert.equal(none.metrics.PTS.samples.w5, 0);
+});
+
+test("consistencia: insuficiente con muestra < 3 y sin_datos con 0", () => {
+  const two = [
+    gameValue("g1", "2026-12-10T23:00:00+00:00", "det", 10),
+    gameValue("g2", "2026-12-12T23:00:00+00:00", "det", 20),
+  ];
+  const m2 = computeTrendDetails(player, "2026-27", two, [], teams).metrics.PTS;
+  assert.equal(m2.consistency, null);
+  assert.equal(m2.consistencyState, "insuficiente");
+
+  const m0 = computeTrendDetails(player, "2026-27", [], [], teams).metrics.PTS;
+  assert.equal(m0.consistency, null);
+  assert.equal(m0.consistencyState, "sin_datos");
+});
+
+test("consistencia: nunca 100% con valores todos ceros", () => {
+  const zeros = Array.from({ length: 5 }, (_, i) =>
+    gameValue(`g${i}`, `2026-12-0${i + 1}T23:00:00+00:00`, "det", 0),
+  );
+  const m = computeTrendDetails(player, "2026-27", zeros, [], teams).metrics.PTS;
+  assert.equal(m.consistency, null);
+  assert.equal(m.consistencyState, "sin_datos");
+});
+
+test("consistencia: suficiente con muestra real y estable", () => {
+  const values = Array.from({ length: 6 }, (_, i) =>
+    gameValue(`g${i}`, `2026-12-0${i + 1}T23:00:00+00:00`, "det", 20 + (i % 2)),
+  );
+  const m = computeTrendDetails(player, "2026-27", values, [], teams).metrics.PTS;
+  assert.equal(m.consistencyState, "suficiente");
+  assert.ok(m.consistency !== null && m.consistency > 90 && m.consistency < 100);
+});

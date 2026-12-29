@@ -122,6 +122,7 @@ function HitRateTable({ player, market, line }: { player: TrendPlayer; market: M
         <thead className="text-[10px] uppercase tracking-wider text-slate-500">
           <tr>
             <th className="pb-3">Ventana</th>
+            <th className="pb-3">N</th>
             <th className="pb-3">Superó</th>
             <th className="pb-3">Por debajo</th>
             <th className="pb-3">Igualó</th>
@@ -134,6 +135,7 @@ function HitRateTable({ player, market, line }: { player: TrendPlayer; market: M
             return (
               <tr key={row.label} className="border-t border-white/[0.06]">
                 <td className="py-3 font-bold">{row.label}</td>
+                <td className="py-3 text-slate-300">{row.values.length}</td>
                 <td className="py-3 text-emerald-400">{hit ? `${hit.over} · ${hit.overPercent.toFixed(1)}%` : "—"}</td>
                 <td className="py-3 text-red-400">{hit ? `${hit.under} · ${hit.underPercent.toFixed(1)}%` : "—"}</td>
                 <td className="py-3 text-slate-300">{hit ? `${hit.equal} · ${hit.equalPercent.toFixed(1)}%` : "—"}</td>
@@ -169,6 +171,20 @@ function PlayerDetail({
     ["Mediana", metric.medianRecent],
     ["Desviación", metric.standardDeviation],
   ];
+  const windowSamples: Record<RecentCount, number> = {
+    5: metric.samples.w5,
+    10: metric.samples.w10,
+    15: metric.samples.w15,
+  };
+  const consistencyStateLabel: Record<string, string> = {
+    suficiente: "",
+    insuficiente: "Datos insuficientes (menos de 3 partidos)",
+    sin_datos: "Sin estadísticas válidas",
+  };
+  const windowRows = ([5, 10, 15] as RecentCount[]).map((size) => {
+    const w = size === 5 ? metric.windows.w5 : size === 10 ? metric.windows.w10 : metric.windows.w15;
+    return { label: `Últimos ${size}`, w };
+  });
 
   return (
     <section className="trend-detail surface-card p-5 md:p-6">
@@ -191,18 +207,61 @@ function PlayerDetail({
       </div>
 
       <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {statCards.map(([label, value]) => (
-          <div key={String(label)} className="stat-card">
-            <p className="text-[10px] uppercase tracking-wider text-slate-500">{label}</p>
-            <p className="mt-2 text-xl font-black">{formatMetric(value as number | null)}</p>
-          </div>
-        ))}
+        {statCards.map(([label, value]) => {
+          const size = label === "Últimos 5" ? 5 : label === "Últimos 10" ? 10 : label === "Últimos 15" ? 15 : null;
+          const sample = size !== null ? windowSamples[size as RecentCount] : null;
+          return (
+            <div key={String(label)} className="stat-card">
+              <p className="text-[10px] uppercase tracking-wider text-slate-500">{label}</p>
+              <p className="mt-2 text-xl font-black">{formatMetric(value as number | null)}</p>
+              {sample !== null ? (
+                <p className="mt-1 text-[10px] text-slate-500">
+                  {sample === 0 ? "Sin partidos válidos" : `${sample} partido${sample === 1 ? "" : "s"}${sample < (size as number) ? ` (muestra parcial de ${size})` : ""}`}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-5 chart-panel overflow-x-auto">
+        <p className="section-eyebrow">Ventanas recientes · {marketLabel(market)}</p>
+        <h3 className="mt-1 text-sm font-black">Promedio, mediana, máximo, mínimo y desviación</h3>
+        <table className="mt-3 w-full min-w-[560px] text-left text-xs">
+          <thead className="text-[10px] uppercase tracking-wider text-slate-500">
+            <tr>
+              <th className="pb-2">Ventana</th>
+              <th className="pb-2">N</th>
+              <th className="pb-2">Promedio</th>
+              <th className="pb-2">Mediana</th>
+              <th className="pb-2">Máx.</th>
+              <th className="pb-2">Mín.</th>
+              <th className="pb-2 text-right">Desv.</th>
+            </tr>
+          </thead>
+          <tbody>
+            {windowRows.map(({ label, w }) => (
+              <tr key={label} className="border-t border-white/[0.06]">
+                <td className="py-2 font-bold">{label}</td>
+                <td className="py-2 text-slate-300">{w.sample} / {w.limit}{w.complete ? "" : " (parcial)"}</td>
+                <td className="py-2">{formatMetric(w.average)}</td>
+                <td className="py-2">{formatMetric(w.median)}</td>
+                <td className="py-2">{formatMetric(w.max)}</td>
+                <td className="py-2">{formatMetric(w.min)}</td>
+                <td className="py-2 text-right">{formatMetric(w.standardDeviation)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <div className="stat-card">
           <p className="text-[10px] uppercase tracking-wider text-slate-500">Consistencia</p>
           <p className="mt-2 text-xl font-black text-cyan-300">{metric.consistency === null ? "—" : `${metric.consistency.toFixed(1)}%`}</p>
+          <p className="mt-1 text-[10px] text-slate-500">
+            {consistencyStateLabel[metric.consistencyState] || "Datos suficientes"}
+          </p>
         </div>
         <div className="stat-card">
           <p className="text-[10px] uppercase tracking-wider text-slate-500">Minutos · últimos 5</p>
@@ -395,10 +454,15 @@ export function TrendsDashboard({ data }: { data: TrendData }) {
                   <span className="stat-column">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Promedio</span>
                     <span className="text-lg font-black">{formatMetric(averageForCount(player, market, recentCount))}</span>
+                    <span className="text-[10px] text-slate-500">
+                      {metric.samples[`w${recentCount}` as "w5" | "w10" | "w15"]}/{recentCount}
+                    </span>
                   </span>
                   <span className="stat-column hidden sm:flex">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Consistencia</span>
-                    <span className="text-sm font-black text-cyan-300">{metric.consistency === null ? "—" : `${metric.consistency.toFixed(1)}%`}</span>
+                    <span className="text-sm font-black text-cyan-300">
+                      {metric.consistency === null ? (metric.consistencyState === "sin_datos" ? "Sin datos" : "Insuficiente") : `${metric.consistency.toFixed(1)}%`}
+                    </span>
                   </span>
                   <span className={`trend-pill ${trendClass(metric.trend)}`}>{trendLabel(metric.trend)}</span>
                   <span className="stat-column hidden md:flex">
