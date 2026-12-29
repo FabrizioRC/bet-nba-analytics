@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import type { TeamsData } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateFromInstant } from "@/lib/date-time";
+import { formatPeruGameDate } from "@/lib/date-time";
 
 function injuryLabel(status: string): string {
   const normalized = status.toLowerCase();
@@ -64,10 +64,18 @@ export function TeamsDashboard({ data }: { data: TeamsData }) {
     : [];
   const finished = teamGames
     .filter((game) => game.status === "finished")
-    .sort((left, right) => right.game_date.localeCompare(left.game_date));
+    .sort((left, right) =>
+      (right.start_time_utc ?? right.game_date).localeCompare(
+        left.start_time_utc ?? left.game_date,
+      ),
+    );
   const upcoming = teamGames
     .filter((game) => game.status === "scheduled")
-    .sort((left, right) => left.game_date.localeCompare(right.game_date));
+    .sort((left, right) =>
+      (left.start_time_utc ?? left.game_date).localeCompare(
+        right.start_time_utc ?? right.game_date,
+      ),
+    );
   const wins = finished.filter((game) => {
     if (game.home_team_id === selected?.id) {
       return (game.home_score ?? 0) > (game.away_score ?? 0);
@@ -221,7 +229,7 @@ export function TeamsDashboard({ data }: { data: TeamsData }) {
               <p className="mt-2 text-sm text-gray-400">
                 {upcoming[0].awayTeam?.abbreviation ?? "—"} @{" "}
                 {upcoming[0].homeTeam?.abbreviation ?? "—"} ·{" "}
-                {formatPeruDateFromInstant(upcoming[0].start_time_utc)}
+                {formatPeruGameDate(upcoming[0].start_time_utc, upcoming[0].game_date)}
               </p>
             ) : (
               <p className="mt-2 text-sm text-gray-500">
@@ -235,7 +243,7 @@ export function TeamsDashboard({ data }: { data: TeamsData }) {
                 {finished[0].awayTeam?.abbreviation ?? "—"}{" "}
                 {finished[0].away_score ?? "—"} - {finished[0].home_score ?? "—"}{" "}
                 {finished[0].homeTeam?.abbreviation ?? "—"} ·{" "}
-                {formatPeruDateFromInstant(finished[0].start_time_utc)}
+                {formatPeruGameDate(finished[0].start_time_utc, finished[0].game_date)}
               </p>
             ) : (
               <p className="mt-2 text-sm text-gray-500">

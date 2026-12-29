@@ -7,6 +7,7 @@ import {
   isResultTeamOfGame,
   selectGamePlayerStats,
   splitGameStatsByTeam,
+  teamBoxscoreTotals,
   verifyGameIntegrity,
   type GamePlayerStatInput,
   type PlayerIdentity,
@@ -225,4 +226,51 @@ test("groupResolvedGameStatsByTeam separa filas ya resueltas por team_id y dedup
   // no hay jugadores mezclados
   const homeIds = new Set(grouped.home.rows.map((r) => r.player_id));
   assert.equal(grouped.away.rows.some((r) => homeIds.has(r.player_id)), false);
+});
+
+test("teamBoxscoreTotals suma por equipo sin mezclar y excluye DNP", () => {
+  const homeRows = [
+    { points: 20, rebounds: 10, assists: 4, steals: 2, blocks: 1, did_not_play: false, minutes: 34 },
+    { points: 12, rebounds: 5, assists: 6, steals: 1, blocks: 0, did_not_play: false, minutes: 28 },
+    // DNP: no debe sumar (aunque vengan campos a 0)
+    { points: 0, rebounds: 0, assists: 0, steals: 0, blocks: 0, did_not_play: true, minutes: null },
+  ];
+  const awayRows = [
+    { points: 30, rebounds: 8, assists: 7, steals: 3, blocks: 2, did_not_play: false, minutes: 36 },
+  ];
+  assert.deepEqual(teamBoxscoreTotals(homeRows), {
+    points: 32,
+    rebounds: 15,
+    assists: 10,
+    steals: 3,
+    blocks: 1,
+  });
+  assert.deepEqual(teamBoxscoreTotals(awayRows), {
+    points: 30,
+    rebounds: 8,
+    assists: 7,
+    steals: 3,
+    blocks: 2,
+  });
+  // Un equipo sin filas suma 0, no NaN.
+  assert.deepEqual(teamBoxscoreTotals([]), {
+    points: 0,
+    rebounds: 0,
+    assists: 0,
+    steals: 0,
+    blocks: 0,
+  });
+});
+
+test("teamBoxscoreTotals ignora campos null como 0", () => {
+  const rows = [
+    { points: null, rebounds: 4, assists: null, steals: 1, blocks: null, did_not_play: false, minutes: 12 },
+  ];
+  assert.deepEqual(teamBoxscoreTotals(rows), {
+    points: 0,
+    rebounds: 4,
+    assists: 0,
+    steals: 1,
+    blocks: 0,
+  });
 });

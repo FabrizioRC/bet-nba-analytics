@@ -18,6 +18,7 @@ import {
 } from "@/lib/players-catalog";
 import {
   formatPeruDateFromInstant,
+  formatPeruDateOnly,
   formatPeruDateTime,
 } from "@/lib/date-time";
 
@@ -55,7 +56,9 @@ function recentValues(
 ): number[] {
   return [...rows]
     .sort((left, right) =>
-      (right.gameDate ?? "").localeCompare(left.gameDate ?? ""),
+      (right.gameStartTimeUtc ?? right.gameDate ?? "").localeCompare(
+        left.gameStartTimeUtc ?? left.gameDate ?? "",
+      ),
     )
     .map((row) => row[field])
     .filter((value): value is number => value !== null);
@@ -203,12 +206,18 @@ function PlayerDetail({
             <tbody>
               {[...rows]
                 .sort((left, right) =>
-                  (right.gameDate ?? "").localeCompare(left.gameDate ?? ""),
+                  (right.gameStartTimeUtc ?? right.gameDate ?? "").localeCompare(
+                    left.gameStartTimeUtc ?? left.gameDate ?? "",
+                  ),
                 )
                 .slice(0, 15)
                 .map((row) => (
                   <tr key={row.game_id} className="border-t border-white/10">
-                    <td className="p-2">{formatPeruDateFromInstant(row.gameStartTimeUtc ?? null)}</td>
+                    <td className="p-2">
+                      {row.gameStartTimeUtc
+                        ? formatPeruDateFromInstant(row.gameStartTimeUtc)
+                        : formatPeruDateOnly(row.gameDate ?? null)}
+                    </td>
                     <td className="p-2">{row.minutes?.toFixed(1) ?? "—"}</td>
                     <td className="p-2">{row.points ?? "—"}</td>
                     <td className="p-2">{row.rebounds ?? "—"}</td>

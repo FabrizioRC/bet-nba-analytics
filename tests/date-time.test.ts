@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   easternDateKeyFromInstant,
+  formatPeruDateOnly,
+  formatPeruGameDate,
   peruDateKeyFromInstant,
 } from "../src/lib/date-time.ts";
 
@@ -24,4 +26,25 @@ test("fecha Perú desde start_time_utc (America/Lima)", () => {
 test("valores nulos o inválidos devuelven vacío", () => {
   assert.equal(easternDateKeyFromInstant(null), "");
   assert.equal(peruDateKeyFromInstant("no-es-fecha"), "");
+});
+
+test("partidos cerca de medianoche: la fecha de Perú no se desplaza un día", () => {
+  // 01:00Z del 28 = 20:00 Perú del 27 (día 27, no 28)
+  assert.equal(peruDateKeyFromInstant("2026-12-28T01:00:00Z"), "2026-12-27");
+  // 04:59Z del 28 = 23:59 Perú del 27
+  assert.equal(peruDateKeyFromInstant("2026-12-28T04:59:00Z"), "2026-12-27");
+  // 05:00Z del 28 = 00:00 Perú del 28
+  assert.equal(peruDateKeyFromInstant("2026-12-28T05:00:00Z"), "2026-12-28");
+  // 06:30Z del 28 = 01:30 Perú del 28
+  assert.equal(peruDateKeyFromInstant("2026-12-28T06:30:00Z"), "2026-12-28");
+});
+
+test("formatPeruGameDate usa el instante UTC y nunca reinterpreta game_date como medianoche UTC", () => {
+  // Con instante: usa la fecha de Perú derivada del instante.
+  assert.ok(formatPeruGameDate("2026-12-28T03:00:00Z", "2026-12-27").includes("27"));
+  // Sin instante: muestra la fecha de calendario tal cual (no la corre a 26 dic).
+  assert.ok(formatPeruGameDate(null, "2026-12-27").includes("27"));
+  assert.equal(formatPeruGameDate(null, "2026-12-27"), formatPeruDateOnly("2026-12-27"));
+  // Sin datos: mensaje explícito.
+  assert.equal(formatPeruGameDate(null, null), "Fecha no disponible");
 });

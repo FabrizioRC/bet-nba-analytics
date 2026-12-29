@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { DashboardData, PlatformGame } from "@/lib/platform-data";
 import { PlayerHeadshot, TeamLogo } from "@/components/nba-media";
-import { formatPeruDateTime } from "@/lib/date-time";
+import { formatPeruDateTime, formatPeruGameDate, formatPeruGameTime } from "@/lib/date-time";
 
 function GameCard({ game, live = false }: { game: PlatformGame; live?: boolean }) {
   const away = game.awayTeam;
@@ -36,7 +36,7 @@ function GameCard({ game, live = false }: { game: PlatformGame; live?: boolean }
             <p className="text-sm font-bold text-gray-400">VS</p>
           )}
           <p className={`mt-1 text-[10px] font-bold uppercase tracking-wider ${live ? "text-red-400" : "text-gray-500"}`}>
-            {live ? "En vivo" : finished ? "Final" : formatPeruDateTime(game.start_time_utc ?? game.game_date)}
+            {live ? "En vivo" : finished ? "Final" : `${formatPeruGameDate(game.start_time_utc, game.game_date)} · ${formatPeruGameTime(game.start_time_utc)}`}
           </p>
         </div>
 

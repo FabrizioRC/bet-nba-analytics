@@ -54,6 +54,54 @@ class GameDateRulesTests(unittest.TestCase):
         self.assertEqual(payload["game_date"], "2026-12-26")
         self.assertEqual(payload["start_time_utc"], "2026-12-27T01:00:00+00:00")
 
+    def test_game_date_uses_official_et_not_utc_for_midnight_crossings(self) -> None:
+        """Partidos nocturnos (arrancan 00:00-06:59 UTC) pertenecen al dia ET anterior."""
+        cases = {
+            # DET @ CHI: 01:00Z del 27 -> 26 ET y 26 Peru
+            "2026-12-27T01:00:00+00:00": "2026-12-26",
+            # 04:00Z del 27 (23:00 ET del 26, 23:00 Lima del 26)
+            "2026-12-27T04:00:00+00:00": "2026-12-26",
+            # 05:00Z del 27 (00:00 ET del 27 y 00:00 Lima del 27)
+            "2026-12-27T05:00:00+00:00": "2026-12-27",
+            # 03:30Z del 27 (22:30 ET del 26, 22:30 Lima del 26)
+            "2026-12-27T03:30:00+00:00": "2026-12-26",
+        }
+        for start, expected_et in cases.items():
+            self.assertEqual(official_game_date_et(start), expected_et, start)
+
+    def test_night_game_27_dec_is_not_28_dec(self) -> None:
+        # Un partido que en Peru es 27 dic a las 22:00 (03:00Z del 28)
+        # debe quedar como 27, no como 28.
+        start = "2026-12-28T03:00:00+00:00"
+        self.assertEqual(game_date_peru(start), "2026-12-27")
+        self.assertEqual(official_game_date_et(start), "2026-12-27")
+        # Y si ET y Peru ya difieren (partido a 00:30 ET del 28 = 05:30Z),
+        # la fecha oficial ET es 28 y en Peru tambien 28.
+        start_late = "2026-12-28T05:30:00+00:00"
+        self.assertEqual(official_game_date_et(start_late), "2026-12-28")
+        self.assertEqual(game_date_peru(start_late), "2026-12-28")
+
+    def test_game_date_from_ingest_matches_et_for_each_game(self) -> None:
+        # PAT: region donde ET y UTC difieren un dia (partido nocturno)
+        source_game = {
+            "gameId": "0022600453",
+            "gameDateTimeUTC": "2026-12-28T02:00:00Z",
+            "gameStatus": 1,
+            "gameStatusText": "Scheduled",
+            "postponedStatus": "N",
+            "awayTeam": {"teamId": 1610612765, "score": None},
+            "homeTeam": {"teamId": 1610612741, "score": None},
+        }
+        payload, error = validate_game(
+            source_game, "2026-27",
+            {1610612765: "det-uuid", 1610612741: "chi-uuid"},
+            "2026-12-23T23:30:00+00:00",
+        )
+        self.assertIsNone(error)
+        assert payload is not None
+        # 02:00Z del 28 = 21:00 ET del 27 = 21:00 Peru del 27
+        self.assertEqual(payload["game_date"], "2026-12-27")
+
 
 if __name__ == "__main__":
     unittest.main()

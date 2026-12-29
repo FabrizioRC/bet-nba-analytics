@@ -350,3 +350,34 @@ export function verifyGameIntegrity<T extends GamePlayerStatInput>(
   }
   return { ok: problems.length === 0, problems };
 }
+export type TeamBoxscoreTotals = {
+  points: number;
+  rebounds: number;
+  assists: number;
+  steals: number;
+  blocks: number;
+};
+
+/**
+ * Totales de un bloque de boxscore (un solo equipo).
+ * Los DNP (did_not_play) o filas sin minutos no suman (sus campos suelen
+ * venir a 0 o null; se cuentan solo filas con valores reales).
+ */
+export function teamBoxscoreTotals(
+  rows: Array<
+    Pick<GamePlayerStatInput, "points" | "rebounds" | "assists" | "steals" | "blocks" | "did_not_play"> & {
+      minutes?: number | null;
+    }
+  >,
+): TeamBoxscoreTotals {
+  const totals: TeamBoxscoreTotals = { points: 0, rebounds: 0, assists: 0, steals: 0, blocks: 0 };
+  for (const row of rows) {
+    if (row.did_not_play) continue;
+    totals.points += row.points ?? 0;
+    totals.rebounds += row.rebounds ?? 0;
+    totals.assists += row.assists ?? 0;
+    totals.steals += row.steals ?? 0;
+    totals.blocks += row.blocks ?? 0;
+  }
+  return totals;
+}

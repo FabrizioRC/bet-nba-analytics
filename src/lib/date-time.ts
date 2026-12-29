@@ -86,3 +86,27 @@ export function formatPeruTime(value: string | null): string {
     timeZone: PERU_TIME_ZONE,
   }).format(new Date(value));
 }
+
+/**
+ * Fecha corta de un partido para la vista peruana.
+ *
+ * - Si hay `start_time_utc`: deriva la fecha en America/Lima (sin desplazarse).
+ * - Si solo hay fecha calendario (`game_date` YYYY-MM-DD, día oficial ET): se
+ *   muestra tal cual esa fecha de calendario. Nunca se interpreta `YYYY-MM-DD`
+ *   como medianoche UTC (eso caería al día anterior en Perú).
+ */
+export function formatPeruGameDate(
+  startTimeUtc: string | null | undefined,
+  gameDateOnly?: string | null,
+): string {
+  const peruKey = peruDateKeyFromInstant(startTimeUtc ?? null);
+  if (peruKey) return formatPeruDateOnly(peruKey);
+  if (gameDateOnly) return formatPeruDateOnly(gameDateOnly);
+  return "Fecha no disponible";
+}
+
+/** Hora de inicio de un partido en Perú (vacío si no hay instante). */
+export function formatPeruGameTime(startTimeUtc: string | null | undefined): string {
+  if (!startTimeUtc) return "Hora no disponible";
+  return formatPeruTime(startTimeUtc);
+}
