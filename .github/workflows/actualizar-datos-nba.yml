@@ -44,6 +44,18 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Instalar dependencias JS
+        run: npm ci
+
+      - name: Ejecutar pruebas TypeScript
+        run: npm run test:ts
+
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
