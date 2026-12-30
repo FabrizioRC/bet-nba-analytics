@@ -2,6 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
+import { isCountingGame } from "@/lib/trends-pure";
 
 const MCP_TOKEN = process.env.MCP_TOKEN;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -232,9 +233,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         .select(
           "game_id, started, did_not_play, minutes, points, rebounds, assists, steals, blocks, turnovers, offensive_rebounds, defensive_rebounds"
         )
-        .eq("player_id", playerRow.id)
-        .order("game_id", { ascending: false })
-        .limit(limit);
+        .eq("player_id", playerRow.id);
 
       if (error) return errorResult(error.message);
 
@@ -244,12 +243,30 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       if (gameIds.length > 0) {
         const { data: gamesData } = await supabase
           .from("games")
-          .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score")
+          .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score, season")
           .in("id", gameIds);
         for (const g of (gamesData ?? [])) {
           gamesMap.set(g.id, g as GameRow);
         }
       }
+
+      // Filtrar: solo juegos válidos (temporada regular/playoffs/Cup, no DNP, con minutos)
+      const validStatRows = statRows.filter((row) => {
+        const game = gamesMap.get(row.game_id);
+        if (!game) return false;
+        if (!isCountingGame(game.external_id)) return false;
+        if (row.did_not_play || row.minutes === null) return false;
+        return true;
+      });
+
+      // Orden cronológico real: más reciente primero por start_time_utc
+      validStatRows.sort((a, b) => {
+        const ga = gamesMap.get(a.game_id)!;
+        const gb = gamesMap.get(b.game_id)!;
+        return (gb.start_time_utc ?? gb.game_date).localeCompare(ga.start_time_utc ?? ga.game_date);
+      });
+
+      const limitedStats = validStatRows.slice(0, limit);
 
       const teamIds = new Set<string>();
       for (const g of gamesMap.values()) {
@@ -268,10 +285,14 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       }
 
       return textResult(
-        statRows.map((row) => {
+        limitedStats.map((row) => {
           const game = gamesMap.get(row.game_id);
-          const isHome = game ? row.team_id === game.home_team_id : null;
-          const opponentId = isHome === null ? null : isHome ? (game?.away_team_id ?? null) : (game?.home_team_id ?? null);
+          let isHome: boolean | null = null;
+          if (game) {
+            if (row.team_id === game.home_team_id) isHome = true;
+            else if (row.team_id === game.away_team_id) isHome = false;
+          }
+          const opponentId = isHome === null ? null : isHome ? game?.away_team_id ?? null : game?.home_team_id ?? null;
           let result: string | null = null;
           if (game && game.away_score !== null && game.home_score !== null) {
             if (isHome) {
@@ -558,16 +579,42 @@ async function handleMcpRequest(request: Request): Promise<Response> {
 
       const { data: gameLogsData, error: gameLogsError } = await supabase
         .from("player_game_stats")
-        .select("minutes, points, rebounds, assists, steals, blocks, turnovers, did_not_play, started")
+        .select("game_id, minutes, points, rebounds, assists, steals, blocks, turnovers, did_not_play, started")
         .eq("player_id", playerRow.id)
-        .eq("season", currentSeason)
-        .order("game_id", { ascending: false })
-        .limit(15);
+        .eq("season", currentSeason);
 
       if (gameLogsError) return errorResult(gameLogsError.message);
 
       const statRows = (gameLogsData ?? []) as PlayerGameStatRow[];
-      const validGames = statRows.filter((g) => !g.did_not_play && g.minutes !== null);
+      const gameIds = statRows.map((row) => row.game_id);
+      const gamesMap = new Map<string, GameRow>();
+      if (gameIds.length > 0) {
+        const { data: gamesData } = await supabase
+          .from("games")
+          .select("id, external_id, game_date, start_time_utc")
+          .in("id", gameIds);
+        for (const g of (gamesData ?? [])) {
+          gamesMap.set(g.id, g as GameRow);
+        }
+      }
+
+      // Filtrar: solo juegos válidos (temporada regular/playoffs/Cup, no DNP, con minutos)
+      const validGames = statRows.filter((g) => {
+        const game = gamesMap.get(g.game_id);
+        if (!game) return false;
+        if (!isCountingGame(game.external_id)) return false;
+        if (g.did_not_play || g.minutes === null) return false;
+        return true;
+      });
+
+      // Orden cronológico real: más reciente primero por start_time_utc
+      validGames.sort((a, b) => {
+        const ga = gamesMap.get(a.game_id)!;
+        const gb = gamesMap.get(b.game_id)!;
+        return (gb.start_time_utc ?? gb.game_date).localeCompare(ga.start_time_utc ?? ga.game_date);
+      });
+
+      const recent15 = validGames.slice(0, 15);
 
       const avg = (field: string, rows: PlayerGameStatRow[]): number | null => {
         const vals = rows.map((r) => (r as unknown as Record<string, number | null>)[field]).filter((v): v is number => v !== null);
@@ -596,14 +643,14 @@ async function handleMcpRequest(request: Request): Promise<Response> {
             }
           : null,
         recent_15: {
-          games: validGames.length,
-          minutes: round2(avg("minutes", validGames)),
-          points: round2(avg("points", validGames)),
-          rebounds: round2(avg("rebounds", validGames)),
-          assists: round2(avg("assists", validGames)),
-          steals: round2(avg("steals", validGames)),
-          blocks: round2(avg("blocks", validGames)),
-          turnovers: round2(avg("turnovers", validGames)),
+          games: recent15.length,
+          minutes: round2(avg("minutes", recent15)),
+          points: round2(avg("points", recent15)),
+          rebounds: round2(avg("rebounds", recent15)),
+          assists: round2(avg("assists", recent15)),
+          steals: round2(avg("steals", recent15)),
+          blocks: round2(avg("blocks", recent15)),
+          turnovers: round2(avg("turnovers", recent15)),
         },
       });
     }
