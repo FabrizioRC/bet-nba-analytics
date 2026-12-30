@@ -817,6 +817,45 @@ async function handleMcpRequest(request: Request): Promise<Response> {
     }
   );
 
+  // --- get_player_prop_odds (PropLine) ---
+  server.registerTool(
+    "get_player_prop_odds",
+    {
+      description: "Obtiene cuotas de player props NBA desde PropLine (backend).",
+      inputSchema: z.object({
+        event_id: z.string().optional().describe("ID de evento PropLine"),
+        date: z.string().optional().describe("Fecha YYYY-MM-DD para filtrar eventos"),
+        player: z.string().optional().describe("Nombre parcial del jugador"),
+        market: z.string().optional().describe("Mercado PropLine (player_points, etc.)"),
+      }),
+    },
+    async ({ event_id, date, player, market }) => {
+      try {
+        const { fetchPropLineEvents, fetchPropLineOdds, normalizePropLineOdds } = await import("@/lib/propline");
+        let events: unknown[] = [];
+        if (event_id) {
+          events = [{ id: event_id }];
+        } else {
+          const all = await fetchPropLineEvents();
+          events = date ? all.filter((e) => String((e as Record<string,unknown>).commence_time ?? "").startsWith(date)) : all.slice(0, 3);
+        }
+        const rows: unknown[] = [];
+        for (const ev of events.slice(0, 5)) {
+          const payload = await fetchPropLineOdds(String((ev as Record<string,unknown>).id));
+          const normalized = normalizePropLineOdds(payload);
+          for (const r of normalized) {
+            if (player && !String(r.player ?? "").toLowerCase().includes(player.toLowerCase())) continue;
+            if (market && r.market !== market) continue;
+            rows.push(r);
+          }
+        }
+        return textResult(rows);
+      } catch (e) {
+        return errorResult(String(e));
+      }
+    }
+  );
+
   await server.connect(transport);
   return transport.handleRequest(request);
 }
