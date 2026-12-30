@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from feed_quality import assess_injury_note, clean_scalar
+from report_classification import classify_report_type
 from ingestion_common import (
     LOGGER,
     create_supabase_client,

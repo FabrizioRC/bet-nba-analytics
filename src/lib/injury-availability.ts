@@ -11,6 +11,7 @@
  */
 
 import { assessInjuryNote } from "./injury-assessment.ts";
+import { classifyReportType } from "./report-classification.ts";
 
 export type InjuryRawRow = {
   player_id: string;
@@ -41,6 +42,7 @@ export type InjuryView = {
   note_age_hours: number | null;
   fantasy_status: string | null;
   injury_type: string | null;
+  report_type: string;
   return_date: string | null;
   freshness: "vigente" | "desactualizada" | "no_verificable" | null;
   reliability: "confirmado" | "incierto" | "desactualizado" | null;
@@ -193,6 +195,7 @@ export function buildInjuryView(row: InjuryRawRow, options: InjuryViewOptions = 
     note_published_at: notePublished,
     note_age_hours: assessment?.note_age_hours ?? null,
     fantasy_status: raw.fantasy_status,
+    report_type: classifyReportType(row.status, row.reason, raw.fantasy_status, raw.injury_type),
     injury_type: raw.injury_type,
     return_date: raw.return_date,
     freshness: assessment?.freshness ?? null,
@@ -223,7 +226,9 @@ export function selectLatestInjuryViews(
   const views: InjuryView[] = [];
   for (const row of latestByPlayer.values()) {
     if (!includeUnreported && isUnreportedInjury(row)) continue;
-    views.push(buildInjuryView(row, options));
+    const view = buildInjuryView(row, options);
+    if (!includeUnreported && view.report_type !== "medical") continue;
+    views.push(view);
   }
   return views;
 }
