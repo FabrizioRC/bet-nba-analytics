@@ -2,7 +2,8 @@
 name: Actualizar datos NBA
 
 # Flujo diario completo para la fuente pública de Claude:
-# 1) sincroniza calendario, jugadores, estadísticas por partido, temporada y lesiones en Supabase
+# 1) sincroniza calendario, jugadores, estadísticas por partido, temporada,
+# standings y lesiones en Supabase
 # 2) regenera public/datos.json y public/resumen.txt con datos reales
 # 3) publica los cambios en el repositorio (fuente cruda para Claude)
 #
@@ -120,6 +121,10 @@ jobs:
       - name: Ingesta de estadísticas de temporada
         if: ${{ inputs.skip_ingestion != 'true' }}
         run: python scripts/ingest_player_season_stats.py --season ${{ steps.temporada.outputs.season }}
+
+      - name: Ingesta de standings
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        run: python scripts/ingest_standings.py --season ${{ steps.temporada.outputs.season }}
 
       - name: Ingesta de lesiones y disponibilidad
         if: ${{ inputs.skip_ingestion != 'true' }}
