@@ -749,6 +749,15 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         }
       }
 
+      let teamPlayerIds: Set<string> | null = null;
+      if (teamIdFilter) {
+        const { data: teamPlayers } = await supabase
+          .from("players")
+          .select("id")
+          .eq("team_id", teamIdFilter);
+        teamPlayerIds = new Set((teamPlayers ?? []).map((p: { id: string }) => p.id));
+      }
+
       let query = supabase
         .from("injury_snapshots")
         .select("player_id, team_id, snapshot_at, status, designation, reason, source, source_url, raw_payload")
@@ -763,8 +772,11 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       if (error) return errorResult(error.message);
 
       const injuryRows = (injuriesData ?? []) as InjuryRawRow[];
+      const candidateRows = teamPlayerIds
+        ? injuryRows.filter((row) => teamPlayerIds!.has(row.player_id))
+        : injuryRows;
 
-      const playerIds = [...new Set(injuryRows.map((i) => i.player_id))];
+      const playerIds = [...new Set(candidateRows.map((i) => i.player_id))];
       const playersMap = new Map<string, { full_name: string; external_id: string | number }>();
       if (playerIds.length > 0) {
         const { data: playersData } = await supabase
@@ -776,7 +788,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         }
       }
 
-      const teamIds = [...new Set(injuryRows.map((i) => i.team_id).filter(Boolean))] as string[];
+      const teamIds = [...new Set(candidateRows.map((i) => i.team_id).filter(Boolean))] as string[];
       const teamsMap = new Map<string, string>();
       if (teamIds.length > 0) {
         const { data: teamsData } = await supabase
@@ -789,7 +801,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       }
 
       const latestByPlayer = new Map<string, InjuryRawRow>();
-      for (const row of injuryRows) {
+      for (const row of candidateRows) {
         if (!latestByPlayer.has(row.player_id)) {
           latestByPlayer.set(row.player_id, row);
         }

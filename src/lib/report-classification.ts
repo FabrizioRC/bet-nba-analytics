@@ -1,4 +1,4 @@
-const CONTRACT = /\b(contract|two-way|waiver|sign(ed|ing)?|roster move|g league)\b/i;
+const CONTRACT = /\\b(contract|two-way|waiver|sign(ed|ing)?|roster move|g league|assigned to)\\b/i;
 const AVAILABILITY = /\b(available|active|will play|cleared to play|is available)\b/i;
 const RECAP = /\b(scored|points|rebounds|assists|recap|performance|highlights)\b/i;
 const MEDICAL = /\b(injur|hamstring|knee|ankle|out|questionable|doubtful|probable|day-to-day|sidelined|miss)\b/i;

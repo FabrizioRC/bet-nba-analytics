@@ -1,6 +1,6 @@
 import re
 
-CONTRACT_PATTERNS = re.compile(r"\b(contract|two-way|waiver|sign(ed|ing)?|roster move|g league)\b", re.I)
+CONTRACT_PATTERNS = re.compile(r"\\b(contract|two-way|waiver|sign(ed|ing)?|roster move|g league|assigned to)\\b", re.I)
 AVAILABILITY_PATTERNS = re.compile(r"\b(available|active|will play|cleared to play|is available)\b", re.I)
 RECAP_PATTERNS = re.compile(r"\b(scored|points|rebounds|assists|recap|performance|highlights)\b", re.I)
 

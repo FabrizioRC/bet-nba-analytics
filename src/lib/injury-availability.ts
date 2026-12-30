@@ -82,10 +82,10 @@ export function deriveInjuryDesignation(
   for (const candidate of ["Doubtful", "Probable", "Questionable"]) {
     if (signals.includes(candidate)) return candidate;
   }
-  if (normalizedFantasy === "GTD") return "Day-To-Day";
-  if (normalizedFantasy === "OUT") return "Out";
-  if (signals.includes("Day-To-Day")) return "Day-To-Day";
   if (signals.includes("Out")) return "Out";
+  if (normalizedFantasy === "OUT") return "Out";
+  if (normalizedFantasy === "GTD") return "Day-To-Day";
+  if (signals.includes("Day-To-Day")) return "Day-To-Day";
   if (normalizedStatus === "out") return "Out";
   if (normalizedStatus === "day-to-day" || normalizedStatus === "day to day" || normalizedStatus === "day_to_day") {
     return "Day-To-Day";
