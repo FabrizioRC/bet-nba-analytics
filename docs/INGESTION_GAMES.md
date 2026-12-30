@@ -184,6 +184,60 @@ Ingesta real:
 
 Si se omite `--season`, se usa la temporada actual calculada por el sistema.
 
+## Modo `--live` (actualización intradiaria)
+
+`--live` refresca **solo partidos** (nunca jugadores, estadísticas, standings
+ni lesiones) usando **solo el scoreboard de ESPN**, que es la fuente que
+responde en los runners de GitHub Actions. Reutiliza el filtrado incremental
+existente y no reingesta el historial:
+
+- consulta solo la ventana reciente en hora del Este: ayer, hoy y mañana
+  (`LIVE_WINDOW_DAYS_BEFORE=1`, `LIVE_WINDOW_DAYS_AFTER=1`), de modo que cubre
+  los partidos del Oeste que caen al día UTC siguiente;
+- además añade los días de partidos no terminados de esa ventana (por ejemplo
+  si un partido se reprogramó a otro día);
+- `_filter_incremental` deja pasar partidos nuevos, no terminados
+  (`scheduled`, `in_progress`, `postponed`, `cancelled`) y los de la ventana
+  reciente (resultados que acaban de cerrarse); los finalizados antiguos no se
+  vuelven a pedir;
+- cada pasada escribe `updated_at` y `source_updated_at` de las filas
+  actualizadas; los partidos `in_progress` y los que ESPN ya marca `finished`
+  se upsertan con su estado y marcador definitivos;
+- un partido futuro (`scheduled`) se mantiene `scheduled` y sin marcador.
+
+```powershell
+.\\.venv\\Scripts\\python.exe scripts\\ingest_games.py --live --dry-run --season 2026-27
+.\\.venv\\Scripts\\python.exe scripts\\ingest_games.py --live --season 2026-27
+```
+
+### Workflow intradiario
+
+`.github/workflows/actualizar-partidos-live.yml` ejecuta `--live` cada 15
+minutos durante la ventana de partidos NBA: **22:00-07:45 UTC** (horas 22-23
+y 0-7; 40 ejecuciones/día). La pasada de cierre es 07:45 UTC. Comparte el
+grupo de concurrencia `actualizar-datos-nba` con el workflow diario
+(`cancel-in-progress: false`), por lo que las ejecuciones de partidos nunca se
+solapan entre sí ni con el workflow diario. El diario de 10:00 UTC queda fuera
+de la ventana y el de 21:30 UTC termina antes de que esta arranque. Solo
+ejecuta el paso `ingest_games.py --live`; el calendario e historial siguen en
+`actualizar-datos-nba.yml`.
+
+### Indicador `stale` en el MCP
+
+`get_games_by_date` devuelve `updated_at`, `source_updated_at`, `data_source`
+(ESPN), `stale`, `data_age_minutes`, `stale_after_minutes` y `stale_reason`.
+Regla (`src/lib/game-freshness.ts`):
+
+- solo aplica a `scheduled` e `in_progress`; `finished`, `postponed` y
+  `cancelled` nunca son stale (no dependen de refresco en vivo);
+- umbral `LIVE_STALE_AFTER_MINUTES = 45`: stale si `updated_at` (o
+  `source_updated_at`) tiene más de 45 minutos. Con el cron cada 15 min y una
+  ingesta de ~1-2 min, 45 min tolera 3 ejecuciones perdidas o una ventana fuera
+  de horario sin falsos positivos;
+- sin `updated_at` ni `source_updated_at` se considera stale por no verificable;
+- `game_date` es el día oficial NBA (ET, `YYYY-MM-DD`) y `start_time_utc` es el
+  instante real de inicio en UTC; una fecha puede caer al día UTC siguiente.
+
 ## Esquema esperado
 
 El proceso utiliza:
@@ -204,9 +258,10 @@ Los UUID internos se obtienen relacionando `teamId` de NBA Stats con
 
 Cada ejecución registra en `ingestion_logs`:
 
-- fuente `nba_api`;
+- fuente `nba_api` (en modo `--live`, `espn` y trabajo `games_live`);
 - `metadata.source` con el origen real usado (`stats.nba.com`, `cdn.nba.com` o
   `espn`);
+- `metadata.mode` con `live` o `daily`;
 - dataset `games`;
 - trabajo `games`;
 - temporada;

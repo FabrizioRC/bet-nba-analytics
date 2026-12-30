@@ -1,0 +1,117 @@
+name: Actualizar partidos en vivo
+
+# Actualización intradiaria de partidos (solo games, solo ESPN) durante la
+# ventana de partidos NBA:
+#   - 22:00 a 07:45 UTC (17:00 ET a 02:45 ET): cada 15 minutos (4 por hora).
+# La pasada de 07:45 UTC cubre el cierre de los últimos partidos del Oeste
+# (tipoff ~02:30 ET = 07:30 UTC); el diario de 10:00 UTC captura el resto.
+# Fuera de esa ventana no se ejecuta: evita ejecuciones inútiles y mantiene el
+# uso de minutos de GitHub Actions dentro del plan Free (40 ejecuciones/día).
+#
+# Reutiliza el modo incremental de scripts/ingest_games.py (`--live`): solo
+# consulta el scoreboard de ESPN (cuya fuente responde en GitHub Actions) y
+# únicamente la ventana reciente de días (ayer/hoy/mañana en hora del Este),
+# re-procesando partidos en curso y recién terminados. NO ejecuta jugadores,
+# estadísticas, standings ni lesiones: el workflow diario
+# (actualizar-datos-nba.yml) sigue haciendo el calendario y el historial.
+#
+# Horarios (GitHub Actions cron se expresa en UTC; los cron programados pueden
+# retrasarse varios minutos en horas punta): se usan dos vueltas separadas y el
+# primer paso vuelve a comprobar la hora UTC antes de ejecutar la ingesta.
+#   - 22:00-23:59 UTC: cada 15 min (8 ejecuciones)
+#   - 00:00-07:45 UTC: cada 15 min (32 ejecuciones; cierre 07:45)
+#   - total: 40 ejecuciones/día; el diario de 10:00 UTC queda fuera de ventana
+#     y el de 21:30 UTC termina antes de que arranque la ventana live.
+on:
+  schedule:
+    - cron: "*/15 22-23 * * *"
+    - cron: "*/15 0-7 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validar sin escribir en Supabase (dry-run)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  # Una sola ejecución intradiaria a la vez: si llega una nueva ventana con
+  # la anterior todavía corriendo, se encola (cancel-in-progress=false) o se
+  # salta la intermedia (en la práctica cada run tarda ~1-2 min y el cron es
+  # de 15 min, así que no se solapan). Además comparte grupo con el workflow
+  # diario de games para que nunca escriban a la vez: se usa el mismo grupo
+  # que actualizar-datos-nba.yml.
+  group: actualizar-datos-nba
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-games:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Comprobar ventana UTC (22:00-07:59 UTC)
+        id: ventana
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "en_ventana=true" >> "$GITHUB_OUTPUT"
+            echo "Disparo manual: se ejecuta sin filtrar ventana."
+            exit 0
+          fi
+          hour=$(date -u +%H)
+          # Ventana real de los cron: horas 22-23 y 0-7 (22:00-07:59 UTC).
+          if [ "$hour" -ge 22 ] || [ "$hour" -lt 8 ]; then
+            echo "en_ventana=true" >> "$GITHUB_OUTPUT"
+            echo "UTC hora=$hour -> dentro de la ventana 22:00-07:59 UTC."
+          else
+            echo "en_ventana=false" >> "$GITHUB_OUTPUT"
+            echo "UTC hora=$hour -> fuera de la ventana 22:00-07:59 UTC; se omite."
+          fi
+
+      - name: Descargar repositorio
+        if: ${{ steps.ventana.outputs.en_ventana == 'true' }}
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        if: ${{ steps.ventana.outputs.en_ventana == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias Python
+        if: ${{ steps.ventana.outputs.en_ventana == 'true' }}
+        run: pip install -r requirements.txt
+
+      - name: Calcular temporada actual
+        if: ${{ steps.ventana.outputs.en_ventana == 'true' }}
+        id: temporada
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, timezone
+          now = datetime.now(timezone.utc)
+          season = f"{now.year}-{str(now.year + 1)[-2:]}" if now.month >= 10 else f"{now.year - 1}-{str(now.year)[-2:]}"
+          print(f"season={season}")
+          PY
+
+      - name: Ingesta de partidos en vivo (solo ESPN, incremental)
+        if: ${{ steps.ventana.outputs.en_ventana == 'true' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/ingest_games.py --live --dry-run --season ${{ steps.temporada.outputs.season }}
+          else
+            python scripts/ingest_games.py --live --season ${{ steps.temporada.outputs.season }}
+          fi

@@ -98,6 +98,13 @@ EXISTING_GAME_MATCH_HOURS = 4
 # cambiado (partidos no terminados o de los últimos días). Los días ya
 # finalizados y sin cambios no se vuelven a descargar.
 RECENT_WINDOW_DAYS = 2
+# Modo "live" (actualización intradiaria durante la ventana de partidos NBA):
+# usa sólo el scoreboard de ESPN y consulta los días de la ventana reciente en
+# hora del Este. Para que el partido más tardío del Este (tipoff ~22:30 ET, que
+# cae en el día UTC siguiente) quede cubierto sin descargar días que no
+# cambiaron, se añade el día anterior y el siguiente al día ET actual.
+LIVE_WINDOW_DAYS_BEFORE = 1
+LIVE_WINDOW_DAYS_AFTER = 1
 # Si la fuente primaria (stats.nba.com) tarda más de este tiempo en la primera
 # petición se pasa al respaldo ESPN sin agotar los reintentos lentos. Cada
 # reintento cuesta hasta STATS_READ_TIMEOUT (30 s), así que 5 intentos son
@@ -830,6 +837,7 @@ def source_games(
     existing_games: list[dict[str, Any]] | None = None,
     *,
     incremental: bool = False,
+    live: bool = False,
 ) -> ScheduleFetchResult:
     """Obtiene los partidos de la temporada desde la fuente más fiable.
 
@@ -844,7 +852,18 @@ def source_games(
     Con `incremental=True` la fuente ESPN solo descarga los días que puedan
     haber cambiado (partidos no terminados o de los últimos días), en lugar de
     la temporada completa. Los días ya finalizados no se vuelven a pedir.
+
+    Con `live=True` (actualización intradiaria) se usa únicamente el scoreboard
+    de ESPN, que es la fuente que responde en producción: stats.nba.com suele
+    quedar colgado y cdn.nba.com devuelve 403 en GitHub Actions. Sólo se
+    consulta la ventana reciente (UTC/Este) para refrescar los partidos en
+    curso y los recién terminados, nunca el historial completo. `live` implica
+    el filtrado incremental del resultado.
     """
+    if live:
+        days = live_espn_days(season, existing_games)
+        result = fetch_espn_schedule(season, existing_games, days=days)
+        return _filter_incremental(result, existing_games)
     try:
         result = fetch_stats_schedule(season)
         return _filter_incremental(result, existing_games) if incremental else result
@@ -959,6 +978,54 @@ def incremental_espn_days(
         if et_day >= today_et - timedelta(days=RECENT_WINDOW_DAYS):
             continue
         if status == "scheduled":
+            continue
+        for shift in (0, -1, 1):
+            days.add((et_day + timedelta(days=shift)).strftime("%Y%m%d"))
+    return sorted(days)
+
+
+def live_espn_days(
+    season: str,
+    existing_games: list[dict[str, Any]] | None,
+    *,
+    now: datetime | None = None,
+) -> list[str] | None:
+    """Días (YYYYMMDD ET) que consulta la actualización intradiaria (modo live).
+
+    En modo live se consulta siempre la ventana reciente en hora del Este
+    (ayer, hoy y mañana) para traer el marcador y estado en directo de los
+    partidos en curso y los resultados de los que acaban de terminar. No se
+    re-descarga el historial ni los partidos programados de días lejanos.
+    Si un partido pasó a otro día por cambio de hora (por ejemplo aplazado y
+    reprogramado) se añaden también los días de los partidos no terminados
+    de la ventana reciente. Si no hay datos previos de la temporada, se
+    consulta sólo la ventana reciente (nunca la temporada completa).
+    """
+    if not SEASON_PATTERN.fullmatch(season):
+        raise ValueError(f"Temporada inválida: {season}")
+    if now is None:
+        now = datetime.now(timezone.utc)
+    today_et = now.astimezone(ESPN_NBA_TIME_ZONE).date()
+    days: set[str] = set()
+    for offset in range(-LIVE_WINDOW_DAYS_BEFORE, LIVE_WINDOW_DAYS_AFTER + 1):
+        days.add(
+            (today_et + timedelta(days=offset)).strftime("%Y%m%d")
+        )
+    season_start = date(int(season[:4]), 10, 1)
+    season_end = date(int(season[:4]) + 1, 6, 25)
+    for game in existing_games or []:
+        status = str(game.get("status") or "").strip().lower()
+        if status == "finished":
+            continue
+        game_time = _parse_utc_or_none(game.get("start_time_utc"))
+        if game_time is None:
+            continue
+        et_day = game_time.astimezone(ESPN_NBA_TIME_ZONE).date()
+        if not (season_start <= et_day <= season_end):
+            continue
+        if et_day < today_et - timedelta(days=LIVE_WINDOW_DAYS_BEFORE):
+            continue
+        if et_day > today_et + timedelta(days=LIVE_WINDOW_DAYS_AFTER):
             continue
         for shift in (0, -1, 1):
             days.add((et_day + timedelta(days=shift)).strftime("%Y%m%d"))
@@ -1260,17 +1327,33 @@ def fetch_existing_games(
     return games
 
 
-def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> int:
+def run_ingestion(
+    client: Client,
+    season: str,
+    *,
+    incremental: bool = True,
+    live: bool = False,
+) -> int:
     started_at = utc_now()
     run_id = str(uuid.uuid4())
-    insert_ingestion_log(
-        client,
-        run_id,
-        started_at,
-        SOURCE,
-        DATASET,
-        JOB,
-    )
+    if live:
+        insert_ingestion_log(
+            client,
+            run_id,
+            started_at,
+            "espn",
+            DATASET,
+            "games_live",
+        )
+    else:
+        insert_ingestion_log(
+            client,
+            run_id,
+            started_at,
+            SOURCE,
+            DATASET,
+            JOB,
+        )
 
     try:
         teams_by_external_id = fetch_teams(client)
@@ -1283,6 +1366,7 @@ def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> i
             season,
             existing_games,
             incremental=incremental,
+            live=live,
         )
         source = fetched.games
         rows, validation_errors, status_counts, skipped = build_game_rows(
@@ -1302,7 +1386,8 @@ def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> i
         metadata = {
             "season": season,
             "source": fetched.source,
-            "incremental": incremental,
+            "incremental": incremental or live,
+            "mode": "live" if live else "daily",
             "existing_games": len(existing_games),
             "status_counts": dict(status_counts),
             "teams_mapped": len(teams_by_external_id),
@@ -1322,10 +1407,11 @@ def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> i
         )
 
         LOGGER.info(
-            "Ingesta terminada: fuente=%s, incremental=%s, procesados=%s, "
-            "upserted=%s, errores=%s, estado=%s",
+            "Ingesta terminada: fuente=%s, incremental=%s, live=%s, "
+            "procesados=%s, upserted=%s, errores=%s, estado=%s",
             fetched.source,
-            incremental,
+            incremental or live,
+            live,
             len(source),
             upserted,
             failed,
@@ -1342,7 +1428,7 @@ def run_ingestion(client: Client, season: str, *, incremental: bool = True) -> i
             0,
             1,
             str(error),
-            {"season": season, "phase": "failed", "error": str(error)},
+            {"season": season, "phase": "failed", "mode": "live" if live else "daily", "error": str(error)},
         )
         LOGGER.error("Ingesta fallida: %s", error)
         return 1
@@ -1353,6 +1439,7 @@ def run_dry_run(
     season: str,
     *,
     incremental: bool = True,
+    live: bool = False,
 ) -> int:
     teams_by_external_id = fetch_teams(client)
     existing_games = fetch_existing_games(
@@ -1364,6 +1451,7 @@ def run_dry_run(
         season,
         existing_games,
         incremental=incremental,
+        live=live,
     )
     source = fetched.games
     rows, errors, status_counts, skipped = build_game_rows(
@@ -1373,10 +1461,11 @@ def run_dry_run(
         utc_now(),
     )
     LOGGER.info(
-        "Dry-run: origen=%s, incremental=%s, partidos_fuente=%s, equipos=%s, "
-        "filas_validas=%s, errores=%s, omitidos=%s, estados=%s",
+        "Dry-run: origen=%s, incremental=%s, live=%s, partidos_fuente=%s, "
+        "equipos=%s, filas_validas=%s, errores=%s, omitidos=%s, estados=%s",
         fetched.source,
-        incremental,
+        incremental or live,
+        live,
         len(source),
         len(teams_by_external_id),
         len(rows),
@@ -1394,6 +1483,7 @@ def run_check_only(
     season: str,
     *,
     incremental: bool = True,
+    live: bool = False,
 ) -> int:
     teams_by_external_id = fetch_teams(client)
     existing_games = fetch_existing_games(
@@ -1405,6 +1495,7 @@ def run_check_only(
         season,
         existing_games,
         incremental=incremental,
+        live=live,
     )
     LOGGER.info(
         "Check-only: Supabase OK, equipos=%s, origen=%s, incremental=%s, "
@@ -1443,6 +1534,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Carga completa del calendario (por defecto solo incremental)",
     )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help=(
+            "Actualización intradiaria: sólo ESPN, ventana reciente (UTC/Este) "
+            "y filtrado incremental de partidos en curso/recién terminados"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -1452,7 +1551,8 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     args = parse_args()
-    incremental = not args.full
+    incremental = not args.full or args.live
+    live = args.live
     load_environment()
 
     try:
@@ -1461,17 +1561,20 @@ def main() -> int:
                 create_supabase_client(False),
                 args.season,
                 incremental=incremental,
+                live=live,
             )
         if args.dry_run:
             return run_dry_run(
                 create_supabase_client(False),
                 args.season,
                 incremental=incremental,
+                live=live,
             )
         return run_ingestion(
             create_supabase_client(True),
             args.season,
             incremental=incremental,
+            live=live,
         )
     except Exception as error:
         LOGGER.error("Ingesta abortada: %s", error)

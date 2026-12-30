@@ -28,7 +28,7 @@ Contenido de `datos.json`:
 ### Flujo diario (GitHub Actions)
 
 El workflow `Actualizar datos NBA` (.github/workflows/actualizar-datos-nba.yml) corre dos veces al día
-(10:00 UTC y 22:30 UTC) y se puede lanzar a mano:
+(10:00 UTC y 21:30 UTC) y se puede lanzar a mano:
 
 1. ingesta en Supabase: partidos (`scheduleleaguev2`), jugadores, estadísticas por partido
    (`BoxScoreTraditionalV3`, con titularidad real), estadísticas de temporada y lesiones (ESPN);

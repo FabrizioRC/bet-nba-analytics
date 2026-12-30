@@ -7,12 +7,16 @@ name: Actualizar datos NBA
 # 2) regenera public/datos.json y public/resumen.txt con datos reales
 # 3) publica los cambios en el repositorio (fuente cruda para Claude)
 #
-# Horarios: 10:00 UTC (5:00 ET) y 22:30 UTC (18:30 ET), antes de las jornadas nocturnas.
+# Horarios: 10:00 UTC (5:00 ET) y 21:30 UTC (16:30 ET). El de 21:30 termina
+# antes de que arranque la ventana intradiaria de partidos (22:00-07:45 UTC,
+# ver actualizar-partidos-live.yml) y el de 10:00 cae fuera de ella, de modo
+# que el grupo de concurrencia compartido (`actualizar-datos-nba`) no retrasa
+# las actualizaciones en vivo.
 
 on:
   schedule:
     - cron: "0 10 * * *"
-    - cron: "30 22 * * *"
+    - cron: "30 21 * * *"
   workflow_dispatch:
     inputs:
       skip_ingestion:

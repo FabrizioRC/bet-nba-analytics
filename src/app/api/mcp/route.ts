@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { isCountingGame } from "@/lib/trends-pure";
+import { assessGameFreshness, LIVE_STALE_AFTER_MINUTES, presentGameDates } from "@/lib/game-freshness";
 
 const MCP_TOKEN = process.env.MCP_TOKEN;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -88,6 +89,13 @@ type GameRow = {
   home_team_id: string;
   away_score: number | null;
   home_score: number | null;
+};
+
+// Fila de `games` para get_games_by_date: incluye marcas de frescura que
+// `ingest_games.py` ya escribe en la tabla (no requiere migración).
+type GameFreshnessRowData = GameRow & {
+  updated_at?: string | null;
+  source_updated_at?: string | null;
 };
 
 type PlayerGameStatRow = {
@@ -331,7 +339,12 @@ async function handleMcpRequest(request: Request): Promise<Response> {
   server.registerTool(
     "get_games_by_date",
     {
-      description: "Obtiene los partidos de una fecha específica (YYYY-MM-DD).",
+      description:
+        "Obtiene los partidos de una fecha específica (YYYY-MM-DD, día oficial NBA en hora del Este). " +
+        "Cada partido incluye game_date (fecha de calendario ET), start_time_utc (instante real de inicio en UTC), " +
+        "status, marcador, updated_at/source_updated_at (cuándo se sincronizó), data_source y stale. " +
+        "stale=true indica que el partido está scheduled o in_progress y su última sincronización tiene más de " +
+        `${LIVE_STALE_AFTER_MINUTES} minutos: no usar estados/marcadores en vivo como dato confiable.`,
       inputSchema: z.object({
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Fecha en formato YYYY-MM-DD"),
       }),
@@ -339,13 +352,15 @@ async function handleMcpRequest(request: Request): Promise<Response> {
     async ({ date }) => {
       const { data, error } = await supabase
         .from("games")
-        .select("external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score")
+        .select(
+          "external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score, updated_at, source_updated_at"
+        )
         .eq("game_date", date)
         .order("start_time_utc", { ascending: true });
 
       if (error) return errorResult(error.message);
 
-      const gameRows = (data ?? []) as GameRow[];
+      const gameRows = (data ?? []) as GameFreshnessRowData[];
       const teamIds = new Set<string>();
       for (const g of gameRows) {
         teamIds.add(g.away_team_id);
@@ -362,23 +377,46 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         }
       }
 
+      const now = new Date();
       return textResult(
-        gameRows.map((g) => ({
-          game_id: g.external_id,
-          date: g.game_date,
-          start_time_utc: g.start_time_utc,
-          status: g.status,
-          away: {
-            abbreviation: teamsMap.get(g.away_team_id)?.abbreviation ?? null,
-            name: teamsMap.get(g.away_team_id)?.name ?? null,
-            score: g.away_score,
-          },
-          home: {
-            abbreviation: teamsMap.get(g.home_team_id)?.abbreviation ?? null,
-            name: teamsMap.get(g.home_team_id)?.name ?? null,
-            score: g.home_score,
-          },
-        }))
+        gameRows.map((g) => {
+          const freshness = assessGameFreshness(
+            {
+              status: g.status,
+              start_time_utc: g.start_time_utc,
+              updated_at: g.updated_at ?? null,
+              source_updated_at: g.source_updated_at ?? null,
+            },
+            now,
+          );
+          const dates = presentGameDates(g.game_date, g.start_time_utc);
+          return {
+            game_id: g.external_id,
+            // Fecha oficial del día de juego NBA (ET), YYYY-MM-DD. No es el instante de inicio.
+            game_date: dates.game_date,
+            // Instante UTC de inicio real (fuente cronológica). Puede caer en día UTC siguiente.
+            start_time_utc: dates.start_time_utc,
+            status: g.status,
+            away: {
+              abbreviation: teamsMap.get(g.away_team_id)?.abbreviation ?? null,
+              name: teamsMap.get(g.away_team_id)?.name ?? null,
+              score: g.away_score,
+            },
+            home: {
+              abbreviation: teamsMap.get(g.home_team_id)?.abbreviation ?? null,
+              name: teamsMap.get(g.home_team_id)?.name ?? null,
+              score: g.home_score,
+            },
+            updated_at: g.updated_at ?? null,
+            source_updated_at: g.source_updated_at ?? null,
+            // Fuente que realizó la última sincronización (ESPN en producción).
+            data_source: "espn",
+            stale: freshness.stale,
+            data_age_minutes: freshness.age_minutes,
+            stale_after_minutes: freshness.stale_after_minutes,
+            stale_reason: freshness.reason,
+          };
+        })
       );
     }
   );
