@@ -231,7 +231,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       const { data: statsData, error } = await supabase
         .from("player_game_stats")
         .select(
-          "game_id, started, did_not_play, minutes, points, rebounds, assists, steals, blocks, turnovers, offensive_rebounds, defensive_rebounds"
+          "game_id, team_id, started, did_not_play, minutes, points, rebounds, assists, steals, blocks, turnovers, offensive_rebounds, defensive_rebounds"
         )
         .eq("player_id", playerRow.id);
 
