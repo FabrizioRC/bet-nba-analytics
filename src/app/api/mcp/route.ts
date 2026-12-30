@@ -496,12 +496,29 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         .select("external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score")
         .or(`away_team_id.eq.${teamRow.id},home_team_id.eq.${teamRow.id}`)
         .eq("season", currentSeason)
+        .eq("status", "finished")
         .order("start_time_utc", { ascending: false })
         .limit(15);
 
       if (gamesError) return errorResult(gamesError.message);
 
       const gameRows = (gamesData ?? []) as GameRow[];
+
+      // Resolver UUIDs de rivales a abreviaturas
+      const rivalIds = new Set<string>();
+      for (const g of gameRows) {
+        rivalIds.add(g.home_team_id === teamRow.id ? g.away_team_id : g.home_team_id);
+      }
+      const teamsMap = new Map<string, string>();
+      if (rivalIds.size > 0) {
+        const { data: teamsData } = await supabase
+          .from("teams")
+          .select("id, abbreviation")
+          .in("id", Array.from(rivalIds));
+        for (const t of (teamsData ?? [])) {
+          teamsMap.set(t.id, t.abbreviation);
+        }
+      }
 
       const { data: standingData, error: standingError } = await supabase
         .from("standings")
@@ -522,20 +539,24 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         },
         season: currentSeason,
         standing: standingData ?? null,
-        recent_games: gameRows.map((g) => ({
-          game_id: g.external_id,
-          date: g.game_date,
-          status: g.status,
-          is_home: g.home_team_id === teamRow.id,
-          opponent: g.home_team_id === teamRow.id ? g.away_team_id : g.home_team_id,
-          score_for: g.home_team_id === teamRow.id ? g.home_score : g.away_score,
-          score_against: g.home_team_id === teamRow.id ? g.away_score : g.home_score,
-          result: g.home_score !== null && g.away_score !== null
-            ? (g.home_team_id === teamRow.id
-              ? (g.home_score > g.away_score ? "W" : g.home_score < g.away_score ? "L" : "T")
-              : (g.away_score > g.home_score ? "W" : g.away_score < g.home_score ? "L" : "T"))
-            : null,
-        })),
+        recent_games: gameRows.map((g) => {
+          const isHome = g.home_team_id === teamRow.id;
+          const opponentId = isHome ? g.away_team_id : g.home_team_id;
+          return {
+            game_id: g.external_id,
+            date: g.game_date,
+            status: g.status,
+            is_home: isHome,
+            opponent: teamsMap.get(opponentId) ?? opponentId,
+            score_for: isHome ? g.home_score : g.away_score,
+            score_against: isHome ? g.away_score : g.home_score,
+            result: g.home_score !== null && g.away_score !== null
+              ? (isHome
+                ? (g.home_score > g.away_score ? "W" : g.home_score < g.away_score ? "L" : "T")
+                : (g.away_score > g.home_score ? "W" : g.away_score < g.home_score ? "L" : "T"))
+              : null,
+          };
+        }),
       });
     }
   );
