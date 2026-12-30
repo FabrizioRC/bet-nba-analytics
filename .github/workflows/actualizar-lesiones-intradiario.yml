@@ -1,0 +1,70 @@
+name: Actualizar lesiones intradiario
+
+# Actualización intradiaria de lesiones/disponibilidad (solo
+# `ingest_injury_snapshots.py`): refresca los reportes de ESPN en la ventana
+# pre-partido para captar cambios de "game-time decision" antes de los partidos.
+#
+# Horarios (UTC): 18:00, 21:00, 00:00 y 02:30 — 4 ejecuciones/día (~2-5 min
+# cada una ≈ 20 min/día, bajo en el plan Free). Cubren la tarde ET (13:00/16:00
+# UTC-5), la noche ET (19:00/21:30 ET) y las actualizaciones de la madrugada
+# antes de los partidos del Oeste.
+#
+# Concurrencia: comparte el grupo `actualizar-datos-nba` con el workflow diario
+# (actualizar-datos-nba.yml) y con el live de partidos (concurrencia sin
+# solapamiento). Así el diario y este intradiario nunca escriben a la vez en
+# `injury_snapshots`. No modifica el workflow de partidos live.
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+    - cron: "0 21 * * *"
+    - cron: "0 0 * * *"
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validar sin escribir en Supabase (dry-run)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: actualizar-datos-nba
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  injury-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias Python
+        run: pip install -r requirements.txt
+
+      - name: Ingesta de lesiones (ESPN)
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/ingest_injury_snapshots.py --dry-run
+          else
+            python scripts/ingest_injury_snapshots.py
+          fi

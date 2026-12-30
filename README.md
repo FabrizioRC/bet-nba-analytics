@@ -18,6 +18,7 @@ Contenido de `datos.json`:
 - `games`: partidos de la jornada con hora UTC, estado, marcador y `context` (spread con equipo favorito,
   total, moneyline, back-to-back y fuente de cuotas ESPN).
 - `injuries`: último reporte público de lesiones/disponibilidad por jugador (ESPN), en español.
+  Solo incluye jugadores con reporte real; los jugadores sin reporte no se presentan como disponibles.
 - `players`: jugadores activos; los que juegan la jornada van primero. Cada uno con disponibilidad,
   temporada (promedios), últimos 5/10/15 y `last_15_games`: partido a partido con fecha, rival,
   localía, resultado, titularidad, minutos, PTS, REB, AST, STL, BLK, TOV y combinados PRA/PR/PA/RA.
@@ -34,6 +35,14 @@ El workflow `Actualizar datos NBA` (.github/workflows/actualizar-datos-nba.yml) 
    (`BoxScoreTraditionalV3`, con titularidad real), estadísticas de temporada y lesiones (ESPN);
 2. genera `public/datos.json`, `public/resumen.txt` y `public/jugadores_perfil.json` con datos reales;
 3. valida la salida y hace commit/push para que la fuente cruda de GitHub queda al día.
+
+### Lesiones intradiarias (GitHub Actions)
+
+El workflow `Actualizar lesiones intradiario` (.github/workflows/actualizar-lesiones-intradiario.yml)
+refresca solo lesiones/disponibilidad (ESPN) en la ventana pre-partido: 18:00, 21:00, 00:00 y
+02:30 UTC (4 ejecuciones/día). Comparte el grupo de concurrencia `actualizar-datos-nba` con el
+workflow diario para no escribir a la vez en `injury_snapshots`. Detalles del mapeo de estados,
+frescura y campos del MCP en [docs/INGESTION_INJURIES.md](docs/INGESTION_INJURIES.md).
 
 Secretos necesarios en GitHub (Settings → Secrets and variables → Actions):
 

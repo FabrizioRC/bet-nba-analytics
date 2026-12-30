@@ -4,6 +4,7 @@ import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { isCountingGame } from "@/lib/trends-pure";
 import { assessGameFreshness, LIVE_STALE_AFTER_MINUTES, presentGameDates } from "@/lib/game-freshness";
+import { selectLatestInjuryViews, type InjuryRawRow } from "@/lib/injury-availability";
 
 const MCP_TOKEN = process.env.MCP_TOKEN;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -719,13 +720,22 @@ async function handleMcpRequest(request: Request): Promise<Response> {
   server.registerTool(
     "get_injuries",
     {
-      description: "Obtiene reportes de lesión recientes de jugadores.",
+      description:
+        "Obtiene los reportes reales de lesión/disponibilidad de jugadores NBA (ESPN). " +
+        "Por defecto devuelve solo jugadores con reporte real (reported=true), sin el relleno de jugadores sin reporte. " +
+        "Campos: status (estado original de ESPN, sin reescribir), designation (categoría derivada: Out, Questionable, Doubtful, Probable, Day-To-Day, Available o Unknown), " +
+        "reason (texto de la nota), updated_at (hora de sincronización del snapshot, NO la fecha de la nota), " +
+        "note_published_at (fecha de publicación de la nota en ESPN), note_age_hours, fantasy_status (OUT/GTD/OFS de ESPN), " +
+        "injury_type, return_date, freshness (vigente/desactualizada/no_verificable), reliability (confirmado/incierto/desactualizado) y stale. " +
+        "Una nota antigua o de otro día se marca desactualizada/stale: no debe usarse como disponibilidad actual.",
       inputSchema: z.object({
         team_abbreviation: z.string().min(2).max(4).optional().describe("Filtrar por abreviatura de equipo (ej. LAL)"),
+        include_unreported: z.boolean().optional().describe("Si es true, incluye también jugadores activos sin reporte (Unknown, reported=false). Por defecto false."),
       }),
     },
-    async ({ team_abbreviation }) => {
+    async ({ team_abbreviation, include_unreported }) => {
       const cutoff = new Date(Date.now() - 96 * 3600 * 1000).toISOString();
+      const includeUnreported = include_unreported === true;
 
       let teamIdFilter: string | null = null;
       if (team_abbreviation) {
@@ -741,7 +751,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
 
       let query = supabase
         .from("injury_snapshots")
-        .select("player_id, team_id, snapshot_at, status, designation, reason, source, source_url")
+        .select("player_id, team_id, snapshot_at, status, designation, reason, source, source_url, raw_payload")
         .gte("snapshot_at", cutoff)
         .order("snapshot_at", { ascending: false });
 
@@ -752,7 +762,7 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       const { data: injuriesData, error } = await query;
       if (error) return errorResult(error.message);
 
-      const injuryRows = (injuriesData ?? []) as { player_id: string; team_id: string | null; snapshot_at: string; status: string; designation: string | null; reason: string | null; source: string; source_url: string | null }[];
+      const injuryRows = (injuriesData ?? []) as InjuryRawRow[];
 
       const playerIds = [...new Set(injuryRows.map((i) => i.player_id))];
       const playersMap = new Map<string, { full_name: string; external_id: string | number }>();
@@ -767,37 +777,31 @@ async function handleMcpRequest(request: Request): Promise<Response> {
       }
 
       const teamIds = [...new Set(injuryRows.map((i) => i.team_id).filter(Boolean))] as string[];
-      const teamsMap = new Map<string, { abbreviation: string }>();
+      const teamsMap = new Map<string, string>();
       if (teamIds.length > 0) {
         const { data: teamsData } = await supabase
           .from("teams")
           .select("id, abbreviation")
           .in("id", teamIds);
         for (const t of (teamsData ?? [])) {
-          teamsMap.set(t.id, { abbreviation: t.abbreviation });
+          teamsMap.set(t.id, t.abbreviation);
         }
       }
 
-      const latestByPlayer = new Map<string, typeof injuryRows[0]>();
+      const latestByPlayer = new Map<string, InjuryRawRow>();
       for (const row of injuryRows) {
         if (!latestByPlayer.has(row.player_id)) {
           latestByPlayer.set(row.player_id, row);
         }
       }
 
-      return textResult(
-        [...latestByPlayer.values()].map((row) => ({
-          player_id: playersMap.get(row.player_id)?.external_id ?? null,
-          name: playersMap.get(row.player_id)?.full_name ?? "Jugador no disponible",
-          team: row.team_id ? teamsMap.get(row.team_id)?.abbreviation ?? null : null,
-          status: row.status,
-          designation: row.designation,
-          reason: row.reason,
-          source: row.source,
-          source_url: row.source_url,
-          updated_at: row.snapshot_at,
-        }))
-      );
+      const views = selectLatestInjuryViews([...latestByPlayer.values()], {
+        now: new Date(),
+        playerById: playersMap,
+        teamAbbreviationById: teamsMap,
+        includeUnreported: includeUnreported === true,
+      });
+      return textResult(views);
     }
   );
 
