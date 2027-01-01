@@ -137,14 +137,20 @@ jobs:
         run: python scripts/ingest_injury_snapshots.py
 
       - name: Generar datos públicos para Claude
+        env:
+          STANDINGS_OUTCOME: ${{ steps.standings.outcome }}
         run: python scripts/generar_datos_nba.py
 
       - name: Verificar fuente generada
         run: |
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
           data = json.loads(Path("public/datos.json").read_text(encoding="utf-8"))
+          standings_outcome = os.environ.get("STANDINGS_OUTCOME", "success")
+          if standings_outcome not in {"success", "skipped"}:
+              assert data["standings"]["status"] == "fallido", "standings fallido no reflejado en datos.json"
           assert data["status"] in {"ok", "sin_partidos", "sin_jugadores"}, data["status"]
           assert data["generated_at_utc"], "generated_at_utc vacío"
           assert data["games"], "sin partidos en la jornada"

@@ -1043,8 +1043,20 @@ def generate(
     game_logs = build_game_logs(finished_games, stat_rows, teams)
     team_logs = build_team_logs(finished_games, teams)
     standings_latest, standings_count = fetch_standings_status(client, season)
-    if standings_count == 0:
-        warnings.append("Standings incompleto: no hay filas para esta temporada.")
+    standings_outcome = os.getenv("STANDINGS_OUTCOME", "success")
+    if standings_outcome in {"success", "skipped"}:
+        if standings_count == 0:
+            warnings.append("Standings incompleto: no hay filas para esta temporada.")
+            standings_status = "incompleto"
+        else:
+            standings_status = "ok"
+    else:
+        standings_status = "fallido"
+        warnings.append(
+            "Standings no se actualizó en esta ejecución "
+            f"(resultado={standings_outcome}); se conserva el snapshot más reciente "
+            f"({standings_latest or 'no disponible'})."
+        )
     standings = build_standings_lookup(client, season)
 
     injury_rows = fetch_injuries(client)
@@ -1163,7 +1175,7 @@ def generate(
         "games": games_payload,
         "injuries": injuries_section,
         "standings": {
-            "status": "ok" if standings_count else "incompleto",
+            "status": standings_status,
             "snapshot_date": standings_latest,
             "teams": standings_count,
         },
