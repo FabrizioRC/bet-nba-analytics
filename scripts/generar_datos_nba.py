@@ -806,6 +806,15 @@ def build_team_logs(
     return logs
 
 
+def fetch_standings_status(client: SupabaseREST, season: str) -> tuple[str | None, int]:
+    try:
+        rows = client.select("standings", "team_id,snapshot_date", {"season": f"eq.{season}"})
+    except Exception:  # noqa: BLE001
+        return None, 0
+    latest_date = max((str(row.get("snapshot_date") or "") for row in rows if row.get("snapshot_date")), default=None)
+    return latest_date, len(rows)
+
+
 def build_standings_lookup(client: SupabaseREST, season: str) -> dict[str, dict[str, Any]]:
     try:
         rows = client.select(
@@ -1033,6 +1042,9 @@ def generate(
     stat_rows = fetch_player_game_stats(client, season)
     game_logs = build_game_logs(finished_games, stat_rows, teams)
     team_logs = build_team_logs(finished_games, teams)
+    standings_latest, standings_count = fetch_standings_status(client, season)
+    if standings_count == 0:
+        warnings.append("Standings incompleto: no hay filas para esta temporada.")
     standings = build_standings_lookup(client, season)
 
     injury_rows = fetch_injuries(client)
@@ -1150,6 +1162,11 @@ def generate(
         },
         "games": games_payload,
         "injuries": injuries_section,
+        "standings": {
+            "status": "ok" if standings_count else "incompleto",
+            "snapshot_date": standings_latest,
+            "teams": standings_count,
+        },
         "players": players_payload,
         "teams": teams_payload,
         "warnings": warnings,
