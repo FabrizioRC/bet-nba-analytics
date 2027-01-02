@@ -1040,15 +1040,20 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
           });
           const baseRow = officialInjury ?? injury;
           const combinedStatus = combined.status;
+          // Cuando el estado combinado es Unknown (validaci\u00f3n fallida, conflicto,
+          // reporte posterior al inicio...), el campo legacy `status` NO debe
+          // mostrar un Available oficial sin confirmar: se usa el estado ESPN
+          // (o Unknown). `official_status` conserva el estado oficial crudo.
+          const legacyStatus = combinedStatus === "Unknown"
+            ? (injury?.status ?? "Unknown")
+            : combinedStatus;
           return {
-            // Campos originales (compatibilidad): `status` refleja el estado
-            // combinado para que los consumidores actuales no lean un Available
-            // conflictivo. `espn_status` conserva el estado crudo de ESPN.
-            status: combinedStatus === "Unknown" ? (baseRow?.status ?? "Unknown") : combinedStatus,
-            available: combinedStatus === "Available",
+            // Campos originales (compatibilidad).
+            status: legacyStatus,
+            available: legacyStatus === "Available",
             available_confirmed: combined.available_confirmed,
-            detail: describeStatus(combinedStatus === "Unknown" ? (baseRow?.status ?? "Unknown") : combinedStatus),
-            designation: bestDesignation(combinedStatus, baseRow?.designation ?? null),
+            detail: describeStatus(legacyStatus),
+            designation: bestDesignation(combinedStatus, injury?.designation ?? null),
             reason: baseRow?.reason ?? null,
             source: baseRow?.source ?? null,
             source_url: baseRow?.source_url ?? null,
