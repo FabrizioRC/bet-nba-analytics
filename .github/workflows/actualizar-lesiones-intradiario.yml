@@ -68,3 +68,16 @@ jobs:
           else
             python scripts/ingest_injury_snapshots.py
           fi
+
+      - name: Ingesta NBA Official Injury Report
+        # Fuente complementaria oficial (PDF). Escribe source='nba_official' en
+        # injury_snapshots con upsert por (player_id, snapshot_at, source):
+        # no duplica ni borra historial. Si falla no detiene la ingesta ESPN.
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/ingest_nba_official_injuries.py --dry-run
+          else
+            python scripts/ingest_nba_official_injuries.py
+          fi

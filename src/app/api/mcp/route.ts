@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { isCountingGame } from "@/lib/trends-pure";
 import { assessGameFreshness, LIVE_STALE_AFTER_MINUTES, presentGameDates } from "@/lib/game-freshness";
-import { selectLatestInjuryViews, type InjuryRawRow } from "@/lib/injury-availability";
+import { buildCombinedInjuryViews, type InjuryRawRow } from "@/lib/injury-availability";
 
 const MCP_TOKEN = process.env.MCP_TOKEN;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -721,12 +721,14 @@ async function handleMcpRequest(request: Request): Promise<Response> {
     "get_injuries",
     {
       description:
-        "Obtiene los reportes reales de lesión/disponibilidad de jugadores NBA (ESPN). " +
+        "Obtiene los reportes reales de lesión/disponibilidad de jugadores NBA (ESPN + NBA Official Injury Report). " +
         "Por defecto devuelve solo jugadores con reporte real (reported=true), sin el relleno de jugadores sin reporte. " +
-        "Campos: status (estado original de ESPN, sin reescribir), designation (categoría derivada: Out, Questionable, Doubtful, Probable, Day-To-Day, Available o Unknown), " +
+        "Campos ESPN: status (estado original de ESPN, sin reescribir), designation (categoría derivada: Out, Questionable, Doubtful, Probable, Day-To-Day, Available o Unknown), " +
         "reason (texto de la nota), updated_at (hora de sincronización del snapshot, NO la fecha de la nota), " +
         "note_published_at (fecha de publicación de la nota en ESPN), note_age_hours, fantasy_status (OUT/GTD/OFS de ESPN), " +
         "injury_type, return_date, freshness (vigente/desactualizada/no_verificable), reliability (confirmado/incierto/desactualizado) y stale. " +
+        "Campos combinados: availability_status (estado combinado conservador), available_confirmed, confidence, presence, conflict, conflict_reason, pick_eligible, sources (procedencia: ESPN y/o nba_official con url/fecha/frescura), official_status, official_matchup, official_game_date y validation_notes. " +
+        "Reglas: solo un Available explícito, vigente y válido para el partido confirma disponibilidad; Not Yet Submitted y jugadores no listados nunca son Available; un reporte posterior al inicio del partido no valida; una discrepancia entre fuentes deja Unknown y excluye de picks oficiales. " +
         "Una nota antigua o de otro día se marca desactualizada/stale: no debe usarse como disponibilidad actual.",
       inputSchema: z.object({
         team_abbreviation: z.string().min(2).max(4).optional().describe("Filtrar por abreviatura de equipo (ej. LAL)"),
@@ -800,18 +802,49 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         }
       }
 
-      const latestByPlayer = new Map<string, InjuryRawRow>();
+      // Contexto de partido por jugador (jornada ET de hoy/mañana) para validar
+      // la fuente oficial (fecha, equipos y hora de inicio).
+      const etDay = (date: Date) =>
+        new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(date);
+      const today = etDay(new Date());
+      const tomorrow = etDay(new Date(Date.now() + 24 * 3600 * 1000));
+      const { data: gameData } = await supabase
+        .from("games")
+        .select("external_id,start_time_utc,game_date,away_team_id,home_team_id")
+        .in("game_date", [today, tomorrow]);
+      type GameContext = {
+        game_id: string | null;
+        away: { abbreviation: string | null };
+        home: { abbreviation: string | null };
+        start_time_utc: string | null;
+      };
+      const gameByTeam = new Map<string, GameContext>();
+      for (const game of (gameData ?? []) as Array<{ external_id: string; start_time_utc: string | null; away_team_id: string; home_team_id: string }>) {
+        const context: GameContext = {
+          game_id: game.external_id,
+          away: { abbreviation: teamsMap.get(game.away_team_id) ?? null },
+          home: { abbreviation: teamsMap.get(game.home_team_id) ?? null },
+          start_time_utc: game.start_time_utc,
+        };
+        gameByTeam.set(game.away_team_id, context);
+        gameByTeam.set(game.home_team_id, context);
+      }
+      const gameByPlayerId = new Map<string, GameContext>();
+      const playerTeamByPlayer = new Map<string, string | null>();
       for (const row of candidateRows) {
-        if (!latestByPlayer.has(row.player_id)) {
-          latestByPlayer.set(row.player_id, row);
-        }
+        if (!playerTeamByPlayer.has(row.player_id)) playerTeamByPlayer.set(row.player_id, row.team_id ?? null);
+      }
+      for (const [playerId, teamId] of playerTeamByPlayer) {
+        if (teamId && gameByTeam.has(teamId)) gameByPlayerId.set(playerId, gameByTeam.get(teamId)!);
       }
 
-      const views = selectLatestInjuryViews([...latestByPlayer.values()], {
+      const views = buildCombinedInjuryViews(candidateRows, {
         now: new Date(),
         playerById: playersMap,
         teamAbbreviationById: teamsMap,
         includeUnreported: includeUnreported === true,
+        gameDay: today,
+        gameByPlayerId,
       });
       return textResult(views);
     }

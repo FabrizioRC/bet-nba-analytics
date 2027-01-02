@@ -13,6 +13,7 @@ from claude_feed import (  # noqa: E402
     build_availability,
     build_injuries_section,
     build_player_section,
+    combine_availability,
     game_log_entry,
     hit_rates,
     latest_injury_by_player,
@@ -21,6 +22,8 @@ from claude_feed import (  # noqa: E402
 from generar_datos_nba import (  # noqa: E402
     game_day_window,
     normalize_odds,
+    official_injuries_by_player,
+    official_injuries_for_player,
     validate_data,
 )
 
@@ -187,6 +190,123 @@ class ClaudeFeedTests(unittest.TestCase):
             }
         )
         self.assertEqual(len(errors), 3)
+
+    def test_combine_availability_adds_combined_fields_and_keeps_legacy(self) -> None:
+        official_row = {
+            "player_id": "p1",
+            "source": "nba_official",
+            "snapshot_at": "2027-01-01T22:00:00+00:00",
+            "status": "Available",
+            "reason": "Injury/Illness - Thumb",
+            "source_url": "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2027-01-01_05_00PM.pdf",
+            "raw_payload": {
+                "report": {
+                    "report_time_et": "17:00",
+                    "report_published_at": "2027-01-01T22:00:00+00:00",
+                    "source_url": "https://example.test/report.pdf",
+                },
+                "row": {
+                    "player_name": "Sarr, Alex",
+                    "team": "Boston Celtics",
+                    "status": "Available",
+                    "reason": "Injury/Illness - Thumb",
+                    "game_date": "2027-01-01",
+                    "game_time_et": "09:30",
+                    "matchup": "BOS@UTA",
+                    "away_abbr": "BOS",
+                    "home_abbr": "UTA",
+                },
+            },
+        }
+        combined = combine_availability(
+            {"status": "Unknown", "snapshot_at": "2027-01-01T21:00:00+00:00", "source": "espn"},
+            [official_row],
+            player={"team": {"abbreviation": "BOS", "name": "Boston Celtics"}, "opponent": {"abbreviation": "UTA"}},
+            game={
+                "game_id": "g1",
+                "away": {"abbreviation": "BOS"},
+                "home": {"abbreviation": "UTA"},
+                "start_time_utc": "2027-01-02T02:30:00+00:00",
+            },
+            game_day="2027-01-01",
+            now_utc="2027-01-02T12:00:00+00:00",
+        )
+        self.assertEqual(combined["availability_status"], "Available")
+        self.assertTrue(combined["available_confirmed"])
+        self.assertTrue(combined["pick_eligible"])
+        self.assertEqual(combined["confidence"], "alta")
+        self.assertFalse(combined["conflict"])
+        self.assertTrue(any(s["source"] == "nba_official" for s in combined["sources"]))
+        # Campos legacy siguen presentes.
+        for key in ("status", "available", "detail", "source", "updated_at", "assessment"):
+            self.assertIn(key, combined)
+
+    def test_combine_availability_conflict_is_unknown_not_available(self) -> None:
+        official_row = {
+            "player_id": "p1",
+            "source": "nba_official",
+            "snapshot_at": "2027-01-01T22:00:00+00:00",
+            "status": "Available",
+            "raw_payload": {
+                "report": {"report_published_at": "2027-01-01T22:00:00+00:00", "source_url": "u"},
+                "row": {
+                    "player_name": "Sarr, Alex",
+                    "team": "Boston Celtics",
+                    "status": "Available",
+                    "game_date": "2027-01-01",
+                    "game_time_et": "09:30",
+                    "matchup": "BOS@UTA",
+                },
+            },
+        }
+        combined = combine_availability(
+            {
+                "status": "Out",
+                "designation": "Out",
+                "snapshot_at": "2027-01-01T21:00:00+00:00",
+                "source": "espn",
+                "reason": "Smith (knee) has been ruled out for Wednesday's game against the Utah Jazz.",
+                "note_published_at": "2027-01-01T20:00:00+00:00",
+            },
+            [official_row],
+            player={"team": {"abbreviation": "BOS", "name": "Boston Celtics"}},
+            game={
+                "game_id": "g1",
+                "away": {"abbreviation": "BOS"},
+                "home": {"abbreviation": "UTA"},
+                "start_time_utc": "2027-01-02T02:30:00+00:00",
+            },
+            game_day="2027-01-01",
+            now_utc="2027-01-02T12:00:00+00:00",
+        )
+        self.assertTrue(combined["conflict"])
+        self.assertEqual(combined["availability_status"], "Unknown")
+        self.assertFalse(combined["available_confirmed"])
+        self.assertFalse(combined["pick_eligible"])
+        self.assertIn("nba_official=Available", combined["conflict_reason"])
+
+    def test_official_injuries_for_player_filters_by_matchup_and_day(self) -> None:
+        official_row = {
+            "player_id": "p1",
+            "source": "nba_official",
+            "snapshot_at": "2027-01-01T22:00:00+00:00",
+            "status": "Available",
+            "raw_payload": {
+                "row": {
+                    "player_name": "Sarr, Alex",
+                    "team": "Boston Celtics",
+                    "status": "Available",
+                    "game_date": "2027-01-01",
+                    "matchup": "BOS@UTA",
+                },
+            },
+        }
+        grouped = official_injuries_by_player([official_row, {"player_id": "p2", "source": "espn"}])
+        self.assertEqual(list(grouped.keys()), ["p1"])
+        matched = official_injuries_for_player(grouped, "p1", game_day="2027-01-01", matchup="BOS@UTA", team_name="Boston Celtics")
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(official_injuries_for_player(grouped, "p1", game_day="2027-01-01", matchup="LAL@GSW"), [])
+        self.assertEqual(official_injuries_for_player(grouped, "p1", game_day="2027-01-02"), [])
 
 
 if __name__ == "__main__":

@@ -4,9 +4,9 @@ import { createClient } from "@/lib/server";
 import {
   assessInjuryNote,
   availabilityLabel,
-  RELIABILITY_CONFIRMED,
   type InjuryAssessment,
 } from "@/lib/injury-assessment";
+import { buildCombinedAvailability, type OfficialRowInput } from "@/lib/injury-sources";
 
 /**
  * Fuente pública de Claude en vivo: misma forma que `public/datos.json`
@@ -99,6 +99,8 @@ type InjurySnapshotRow = {
   source_url: string | null;
   /** Fecha real de la nota según ESPN (`raw_payload.date`); null si ESPN no la envía. */
   note_published_at?: string | null;
+  /** Fila original: para `nba_official` guarda `report` (url/hora) y `row` (partido). */
+  raw_payload?: Record<string, unknown> | null;
 };
 
 type StandingRow = {
@@ -209,6 +211,12 @@ function isAvailableStatus(status: string | null | undefined): boolean {
   if (!status) return false;
   const normalized = status.trim().toLowerCase();
   return normalized === "available" || normalized === "active";
+}
+
+/** Designaci previa/derivada para la vista combinada (nunca inventa Available). */
+function bestDesignation(combinedStatus: string, baseDesignation: string | null | undefined): string | null {
+  if (combinedStatus && combinedStatus !== "Unknown") return combinedStatus;
+  return baseDesignation ?? null;
 }
 
 function numberOrNull(value: number | string | null | undefined): number | null {
@@ -641,7 +649,7 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
       const result = await supabase
         .from("injury_snapshots")
-        .select("player_id,team_id,snapshot_at,status,designation,reason,source,source_url,note_published_at:raw_payload->>date")
+        .select("player_id,team_id,snapshot_at,status,designation,reason,source,source_url,raw_payload,note_published_at:raw_payload->>date")
         .gte("snapshot_at", cutoff)
         .order("snapshot_at", { ascending: false })
         .range(from, Math.min(to, 999));
@@ -807,16 +815,27 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
     teamLogs.set(teamId, games.slice(0, CLAUDE_FEED_RECENT_GAMES));
   }
 
-  // Lesiones: último snapshot por jugador.
+  // Lesiones: último snapshot por jugador, separando ESPN y NBA Official.
   const latestInjuryByPlayer = new Map<string, InjurySnapshotRow & { previous_status: string | null }>();
+  const latestOfficialByPlayer = new Map<string, InjurySnapshotRow>();
+  const latestEspnByPlayer = new Map<string, InjurySnapshotRow & { previous_status: string | null }>();
   for (const row of injuries) {
-    const existing = latestInjuryByPlayer.get(row.player_id);
+    const isOfficial = String(row.source ?? "").toLowerCase() === "nba_official";
+    if (isOfficial) {
+      const existingOfficial = latestOfficialByPlayer.get(row.player_id);
+      if (!existingOfficial || String(row.snapshot_at) > String(existingOfficial.snapshot_at)) {
+        latestOfficialByPlayer.set(row.player_id, row);
+      }
+      continue;
+    }
+    const existing = latestEspnByPlayer.get(row.player_id);
     if (!existing) {
-      latestInjuryByPlayer.set(row.player_id, { ...row, previous_status: null });
+      latestEspnByPlayer.set(row.player_id, { ...row, previous_status: null });
     } else if (existing.previous_status === null && existing.snapshot_at !== row.snapshot_at) {
       existing.previous_status = row.status;
     }
   }
+  for (const [playerId, row] of latestEspnByPlayer) latestInjuryByPlayer.set(playerId, row);
   // Rival de cada equipo en la jornada (cualquier estado) y catálogo para detectar rivales en las notas.
   const dayOpponents = new Map<string, string>();
   for (const game of gameRows) {
@@ -839,23 +858,87 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       upcoming_opponent: opponent,
       teams: teamsIndex,
     });
-  const injuryReports = [...latestInjuryByPlayer.values()]
-    .filter((row) => !isAvailableStatus(row.status))
-    .map((row) => {
-      const teamAbbreviation = teamsById.get(row.team_id ?? "")?.abbreviation ?? null;
-      return {
-        name: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
-        player_id: playersById.get(row.player_id)?.external_id ?? null,
-        team: teamAbbreviation,
-        status: row.status,
-        detail: describeStatus(row.status),
-        reason: row.reason,
-        updated_at: row.snapshot_at,
-        source: row.source,
-        assessment: assess(row, teamAbbreviation, teamAbbreviation ? (dayOpponents.get(teamAbbreviation) ?? null) : null),
-      };
-    })
-    .sort((left, right) => (left.team ?? "").localeCompare(right.team ?? "") || (left.name ?? "").localeCompare(right.name ?? ""));
+  // Fila oficial (partido/equipo/fecha) guardada en `raw_payload.row`.
+  const officialRowFor = (row: InjurySnapshotRow | undefined): OfficialRowInput | null => {
+    if (!row) return null;
+    const payload = (row.raw_payload ?? {}) as Record<string, unknown>;
+    const inner = (payload.row ?? {}) as Record<string, unknown>;
+    const report = (payload.report ?? {}) as Record<string, unknown>;
+    const scalar = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
+    return {
+      player_name: scalar(inner.player_name),
+      team: scalar(inner.team),
+      status: scalar(inner.status) ?? row.status,
+      reason: scalar(inner.reason) ?? row.reason,
+      game_date: scalar(inner.game_date),
+      game_time_et: scalar(inner.game_time_et),
+      matchup: scalar(inner.matchup),
+      away_abbr: scalar(inner.away_abbr),
+      home_abbr: scalar(inner.home_abbr),
+      report_published_at: scalar(report.report_published_at) ?? row.snapshot_at,
+      source_url: scalar(report.source_url) ?? row.source_url,
+      report_time_et: scalar(report.report_time_et),
+    };
+  };
+
+  const injuryReports = [
+    ...[...latestInjuryByPlayer.values()]
+      .filter((row) => !isAvailableStatus(row.status))
+      .map((row) => {
+        const teamAbbreviation = teamsById.get(row.team_id ?? "")?.abbreviation ?? null;
+        const official = latestOfficialByPlayer.get(row.player_id);
+        const officialRow = official ? officialRowFor(official) : null;
+        return {
+          name: playersById.get(row.player_id)?.full_name ?? "Jugador no disponible",
+          player_id: playersById.get(row.player_id)?.external_id ?? null,
+          team: teamAbbreviation,
+          status: row.status,
+          detail: describeStatus(row.status),
+          reason: row.reason,
+          updated_at: row.snapshot_at,
+          source: row.source,
+          assessment: assess(row, teamAbbreviation, teamAbbreviation ? (dayOpponents.get(teamAbbreviation) ?? null) : null),
+          official_status: officialRow?.status ?? null,
+          official_matchup: officialRow?.matchup ?? null,
+        };
+      }),
+    // Filas oficiales de jugadores que ESPN no reporta (p. ej. Out/Questionable
+    // en el reporte NBA) o cuyo estado oficial difiere del de ESPN.
+    ...[...latestOfficialByPlayer.values()]
+      .filter((official) => {
+        const espn = latestEspnByPlayer.get(official.player_id);
+        const officialRow = officialRowFor(official);
+        if (!officialRow || officialRow.status === "Available") return false;
+        return !espn || espn.status !== officialRow.status;
+      })
+      .map((official) => {
+        const officialRow = officialRowFor(official)!;
+        const teamAbbreviation = teamsById.get(official.team_id ?? "")?.abbreviation ?? null;
+        const officialAssessment: InjuryAssessment | null = assessInjuryNote({
+          status: officialRow.status ?? "Unknown",
+          reason: officialRow.reason ?? null,
+          now_utc: now.toISOString(),
+          note_published_at: officialRow.report_published_at ?? null,
+          game_day: jornadaDay,
+          team_abbreviation: teamAbbreviation,
+          upcoming_opponent: teamAbbreviation ? (dayOpponents.get(teamAbbreviation) ?? null) : null,
+          teams: teamsIndex,
+        });
+        return {
+          name: playersById.get(official.player_id)?.full_name ?? "Jugador no disponible",
+          player_id: playersById.get(official.player_id)?.external_id ?? null,
+          team: teamAbbreviation,
+          status: officialRow.status ?? "Unknown",
+          detail: describeStatus(officialRow.status ?? "Unknown"),
+          reason: officialRow.reason ?? null,
+          updated_at: official.snapshot_at,
+          source: official.source,
+          assessment: officialAssessment,
+          official_status: officialRow.status ?? null,
+          official_matchup: officialRow.matchup ?? null,
+        };
+      }),
+  ].sort((left, right) => (left.team ?? "").localeCompare(right.team ?? "") || (left.name ?? "").localeCompare(right.name ?? ""));
 
   // Próximo partido por equipo.
   const upcomingByTeam = new Map<string, { game: GameRow; opponent: TeamRow | undefined }>();
@@ -884,6 +967,8 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       const games = logsByPlayer.get(player.id) ?? [];
       const seasonRow = seasonStatsByPlayer.get(player.id);
       const injury = latestInjuryByPlayer.get(player.id);
+      const officialInjury = latestOfficialByPlayer.get(player.id);
+      const officialRow = officialRowFor(officialInjury);
       const last5 = latestWindow(games, 5);
       const last10 = latestWindow(games, 10);
       const last15 = latestWindow(games, 15);
@@ -908,27 +993,85 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
         home: matchup ? matchup.game.home_team_id === team.id : null,
         game_id: matchup?.game.external_id ?? null,
         plays_today: Boolean(matchup),
-        availability: injury
-          ? (() => {
-            const assessment = isAvailableStatus(injury.status)
-              ? null
-              : assess(injury, team.abbreviation, dayOpponents.get(team.abbreviation) ?? null);
+        availability: (() => {
+          if (!injury && !officialInjury) {
             return {
+              status: "unknown", available: null, available_confirmed: null,
+              availability_status: "Unknown", confidence: "sin_confirmacion", presence: "unknown",
+              conflict: false, conflict_reason: null, pick_eligible: false,
+              sources: [], validation_notes: ["sin_fuente"],
+              detail: "Sin reporte de lesiones", source: null, updated_at: null, previous_status: null, assessment: null,
+            };
+          }
+          const assessment = injury && !isAvailableStatus(injury.status)
+            ? assess(injury, team.abbreviation, dayOpponents.get(team.abbreviation) ?? null)
+            : null;
+          const espnSource = injury ? {
+            source: "espn",
             status: injury.status,
-            available: isAvailableStatus(injury.status),
-            // true/false solo si la nota se contrastó y es vigente y coherente; si no, null.
-            available_confirmed: assessment === null ? true : assessment.reliability === RELIABILITY_CONFIRMED && !isAvailableStatus(injury.status) ? false : null,
-            detail: describeStatus(injury.status),
             designation: injury.designation,
             reason: injury.reason,
-            source: injury.source,
             source_url: injury.source_url,
-            updated_at: injury.snapshot_at,
-            previous_status: injury.previous_status,
+            snapshot_at: injury.snapshot_at,
+            note_published_at: injury.note_published_at ?? null,
+            freshness: assessment?.freshness ?? null,
+            reliability: assessment?.reliability ?? null,
+            valid_for_game: injury.status !== "Unknown",
+            validation_notes: injury.status === "Unknown" ? ["sin_reporte_espn"] : [],
+          } : null;
+          const gameContext = matchup ? {
+            game_id: matchup.game.external_id,
+            away: { abbreviation: teamsById.get(matchup.game.away_team_id)?.abbreviation ?? null },
+            home: { abbreviation: teamsById.get(matchup.game.home_team_id)?.abbreviation ?? null },
+            start_time_utc: matchup.game.start_time_utc,
+          } : null;
+          const combined = buildCombinedAvailability({
+            espn: espnSource,
+            official: officialRow,
+            player: {
+              player_id: player.external_id,
+              name: player.full_name,
+              team: { abbreviation: team.abbreviation, name: team.name },
+              opponent: matchup?.opponent ? { abbreviation: matchup.opponent.abbreviation } : null,
+            },
+            game: gameContext,
+            gameDay: jornadaDay,
+            now,
+          });
+          const baseRow = officialInjury ?? injury;
+          const combinedStatus = combined.status;
+          return {
+            // Campos originales (compatibilidad): `status` refleja el estado
+            // combinado para que los consumidores actuales no lean un Available
+            // conflictivo. `espn_status` conserva el estado crudo de ESPN.
+            status: combinedStatus === "Unknown" ? (baseRow?.status ?? "Unknown") : combinedStatus,
+            available: combinedStatus === "Available",
+            available_confirmed: combined.available_confirmed,
+            detail: describeStatus(combinedStatus === "Unknown" ? (baseRow?.status ?? "Unknown") : combinedStatus),
+            designation: bestDesignation(combinedStatus, baseRow?.designation ?? null),
+            reason: baseRow?.reason ?? null,
+            source: baseRow?.source ?? null,
+            source_url: baseRow?.source_url ?? null,
+            updated_at: baseRow?.snapshot_at ?? null,
+            previous_status: injury?.previous_status ?? null,
             assessment,
-            };
-          })()
-          : { status: "unknown", available: null, available_confirmed: null, detail: "Sin reporte de lesiones", source: null, updated_at: null, previous_status: null, assessment: null },
+            // Campos combinados/nuevos (aditivos).
+            availability_status: combinedStatus,
+            confidence: combined.confidence,
+            presence: combined.presence,
+            conflict: combined.conflict,
+            conflict_reason: combined.conflict_reason,
+            pick_eligible: combined.pick_eligible,
+            sources: combined.sources,
+            freshness: combined.freshness,
+            reliability: combined.reliability,
+            validation_notes: combined.validation_notes,
+            espn_status: injury?.status ?? null,
+            official_status: officialRow?.status ?? null,
+            official_matchup: officialRow?.matchup ?? null,
+            official_game_date: officialRow?.game_date ?? null,
+          };
+        })(),
         season: {
           ...seasonValues,
           PRA: total(seasonValues.points, seasonValues.rebounds, seasonValues.assists),

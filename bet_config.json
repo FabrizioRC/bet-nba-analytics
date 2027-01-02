@@ -1,0 +1,37 @@
+{
+  "conservative": true,
+  "min_recent_games": 5,
+  "max_candidates": null,
+  "markets": [
+    "PTS",
+    "REB",
+    "AST",
+    "PRA",
+    "PR",
+    "PA",
+    "RA"
+  ],
+  "exclude_statuses": [
+    "out",
+    "injured reserve",
+    "suspended",
+    "not with team",
+    "personal leave"
+  ],
+  "uncertain_statuses": [
+    "questionable",
+    "doubtful",
+    "probable",
+    "day-to-day"
+  ],
+  "require_known_availability": true,
+  "allow_verified_unknown": true,
+  "min_games_last_10": 8,
+  "min_starter_rate_last_10": 0.6,
+  "require_season_stats": true,
+  "require_recent_stats": true,
+  "prop_line": {
+    "enabled": true,
+    "timeout_seconds": 30
+  }
+}

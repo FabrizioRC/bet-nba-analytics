@@ -15,6 +15,14 @@ from feed_quality import (
     availability_label,
     clean_scalar,
 )
+from injury_sources import (
+    SOURCE_ESPN,
+    SOURCE_NBA_OFFICIAL,
+    build_combined_availability,
+    build_feed_views,
+    find_official_rows,
+    index_official_report,
+)
 
 SCHEMA_VERSION = "2.1"
 RECENT_GAMES_LIMIT = 15
@@ -339,6 +347,112 @@ def latest_injury_by_player(rows: list[dict[str, Any]]) -> dict[str, dict[str, A
     return result
 
 
+def _official_row_from_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    """Reconstruye la fila oficial (partido/equipo/fecha) desde `raw_payload`."""
+    payload = row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
+    inner = payload.get("row") if isinstance(payload.get("row"), dict) else {}
+    report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
+    return {
+        "player_name": inner.get("player_name"),
+        "team": inner.get("team"),
+        "status": inner.get("status") or row.get("status"),
+        "reason": inner.get("reason") if inner.get("reason") is not None else row.get("reason"),
+        "game_date": inner.get("game_date"),
+        "game_time_et": inner.get("game_time_et"),
+        "matchup": inner.get("matchup"),
+        "away_abbr": inner.get("away_abbr"),
+        "home_abbr": inner.get("home_abbr"),
+        "report_published_at": report.get("report_published_at") or row.get("snapshot_at"),
+        "source_url": report.get("source_url") or row.get("source_url"),
+        "report_time_et": report.get("report_time_et"),
+        "invalid_for_game": False,
+    }
+
+
+def combine_availability(
+    espn_row: dict[str, Any] | None,
+    official_rows: list[dict[str, Any]] | None = None,
+    *,
+    player: dict[str, Any] | None = None,
+    game: dict[str, Any] | None = None,
+    game_day: str | None = None,
+    now_utc: str | None = None,
+) -> dict[str, Any]:
+    """Vista de disponibilidad combinada (ESPN + NBA Official).
+
+    Devuelve los campos de `build_availability` más los campos aditivos de la
+    fuente oficial: `sources`, `confidence`, `conflict`, `conflict_reason`,
+    `availability_status`, `presence`, `validation_notes` y `pick_eligible`.
+
+    - Un `Available` solo queda confirmado (`available_confirmed=True`,
+      `pick_eligible=True`) si una fuente primaria explícita lo dice, la fila
+      es válida para el partido y es vigente (no desactualizada).
+    - Si las fuentes discrepan, el estado queda `Unknown`, `conflict=True` y
+      `pick_eligible=False`.
+    - Sin ninguna fila, `Unknown` y `available_confirmed=None` (compat).
+    """
+    base = build_availability(espn_row, now_utc=now_utc, stale_after_hours=12,
+                              assessment_context={"game_day": game_day,
+                                                  "team_abbreviation": (player or {}).get("team", {}).get("abbreviation") if isinstance((player or {}).get("team"), dict) else None,
+                                                  "upcoming_opponent": (player or {}).get("opponent", {}).get("abbreviation") if isinstance((player or {}).get("opponent"), dict) else None})
+    official = None
+    report_meta = None
+    if official_rows:
+        official = _official_row_from_snapshot(official_rows[0])
+        report_meta = {
+            "report_published_at": official.get("report_published_at"),
+            "source_url": official.get("source_url"),
+            "report_time_et": official.get("report_time_et"),
+            "matchups": [
+                {"matchup": r.get("matchup"), "away_abbr": r.get("away_abbr"), "home_abbr": r.get("home_abbr")}
+                for r in official_rows
+            ],
+        }
+    espn = None
+    if espn_row is not None:
+        espn = {
+            "status": espn_row.get("status"),
+            "designation": espn_row.get("designation") if espn_row.get("designation") is not None else espn_row.get("status"),
+            "reason": espn_row.get("reason"),
+            "source_url": espn_row.get("source_url"),
+            "snapshot_at": espn_row.get("snapshot_at"),
+            "note_published_at": espn_row.get("note_published_at"),
+            "freshness": (base.get("assessment") or {}).get("freshness") if base.get("assessment") else None,
+            "reliability": (base.get("assessment") or {}).get("reliability") if base.get("assessment") else None,
+            "reported": espn_row.get("status") not in (None, "Unknown"),
+        }
+    combined = build_combined_availability(
+        espn=espn,
+        official=official,
+        official_report=report_meta,
+        player=player,
+        game=game,
+        game_day=game_day,
+        now_utc=now_utc,
+    )
+    # Combinar con los campos originales: los consumidores actuales siguen
+    # leyendo `status`, `available`, `detail`, `source`... y el estado combinado
+    # se expone en `availability_status` (y en `combined_status`).
+    return {
+        **base,
+        "availability_status": combined["status"],
+        "combined_status": combined["status"],
+        # `available` mantiene su significado original (solo ESPN). El estado
+        # combinado y la confirmación viven en `availability_status` y
+        # `available_confirmed`; un conflicto deja `available_confirmed=False`.
+        "available_confirmed": combined["available_confirmed"],
+        "confidence": combined["confidence"],
+        "presence": combined["presence"],
+        "conflict": combined["conflict"],
+        "conflict_reason": combined["conflict_reason"],
+        "pick_eligible": combined["pick_eligible"],
+        "sources": combined["sources"],
+        "validation_notes": combined["validation_notes"],
+        "freshness": combined["freshness"],
+        "reliability": combined["reliability"],
+    }
+
+
 def build_injuries_section(
     rows: list[dict[str, Any]],
     *,
@@ -434,11 +548,33 @@ def build_player_section(
     game_day: str | None = None,
     teams_index: list[dict[str, Any]] | None = None,
     assessment_opponent: str | None = None,
+    official_injuries: list[dict[str, Any]] | None = None,
+    game_start_utc: str | None = None,
 ) -> dict[str, Any]:
     recent = recent_games[:RECENT_GAMES_LIMIT]
     last_5, _ = summarize_last_games(recent, 5)
     last_10, _ = summarize_last_games(recent, 10)
     last_15, dnp_15 = summarize_last_games(recent, 15)
+    section_game = None
+    if team is not None or opponent is not None:
+        section_game = {
+            "game_id": game_id,
+            "away": opponent if is_home else team,
+            "home": team if is_home else opponent,
+            "start_time_utc": game_start_utc,
+            "date": game_day,
+        }
+    availability = combine_availability(
+        injury,
+        official_injuries,
+        player={
+            "team": {"abbreviation": (team or {}).get("abbreviation"), "name": (team or {}).get("name")},
+            "opponent": {"abbreviation": (opponent or {}).get("abbreviation")},
+        },
+        game=section_game,
+        game_day=game_day,
+        now_utc=now_utc,
+    )
     return {
         "player_id": int(player.get("external_id") or 0),
         "name": player.get("full_name") or "",
@@ -458,16 +594,7 @@ def build_player_section(
         else None,
         "home": is_home,
         "game_id": game_id,
-        "availability": build_availability(
-            injury,
-            now_utc=now_utc,
-            assessment_context={
-                "game_day": game_day,
-                "team_abbreviation": (team or {}).get("abbreviation"),
-                "upcoming_opponent": assessment_opponent or (opponent or {}).get("abbreviation"),
-                "teams": teams_index,
-            },
-        ),
+        "availability": availability,
         "season": performance_from_season_row(season_row),
         "season_type": season_type,
         "last_5": last_5,

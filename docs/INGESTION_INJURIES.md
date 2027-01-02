@@ -63,3 +63,35 @@ por defecto**; solo si ESPN lo reporta explícitamente (`Available`/`Active`).
 
 `injury_snapshots` es append-only por `snapshot_at`; el upsert usa la clave
 única `(player_id, snapshot_at, source)`. No hay deletes ni migraciones.
+
+## Fuente complementaria: NBA Official Injury Report
+
+- **Fuente**: PDF oficial `https://ak-static.cms.nba.com/referee/injury/Injury-Report_YYYY-MM-DD_HH_MM{AM,PM}.pdf`
+  (público, sin clave). Se descubre el reporte más reciente por fecha vía HEAD
+  (`Last-Modified`).
+- **Script**: `scripts/ingest_nba_official_injuries.py` (y lectores puros
+  `scripts/nba_injury_report.py` + `scripts/injury_sources.py`).
+- **Dónde escribe**: misma tabla `injury_snapshots`, `source = "nba_official"`.
+  - `snapshot_at` = hora real de publicación del reporte (PDF + `Last-Modified`).
+  - `status/designation` = estado oficial tal cual (`Available`, `Out`,
+    `Questionable`, `Probable`, `Doubtful`).
+  - `raw_payload` = `report` (fecha/hora/url/slot) + `row` (partido, fecha,
+    hora ET, equipo, jugador, estado, motivo) + `derived`.
+  - Upsert por `(player_id, snapshot_at, source)`: no duplica ni borra historial.
+- **Reglas**: solo `Available` explícito, válido para el partido (fecha,
+  matchup, equipo, hora) y vigente (publicado el día de la jornada y antes del
+  inicio del partido) confirma disponibilidad. `NOT YET SUBMITTED` y jugadores
+  no listados **no** generan fila ni equivalen a `Available`. Un reporte
+  posterior al inicio no valida disponibilidad.
+- **Disponibilidad combinada** (`scripts/injury_sources.py` y
+  `src/lib/injury-sources.ts`): ESPN + oficial por jugador/partido. Campos
+  añadidos en `datos.json` (`players[].availability`), MCP `get_injuries` y
+  `availability` de cada jugador: `availability_status`, `available_confirmed`,
+  `confidence` (alta/media/baja/sin_confirmacion), `presence`, `conflict`,
+  `conflict_reason`, `pick_eligible`, `sources[]` (procedencia: `source`,
+  `source_url`, `snapshot_at`, `freshness`, `reliability`, `valid_for_game`),
+  `validation_notes`. Si las fuentes discrepan, el estado queda `Unknown` y
+  `pick_eligible=false`. Los campos anteriores (`status`, `available`,
+  `detail`, `source`...) se conservan para compatibilidad; `bet_nba_analyst`
+  lee los campos combinados (conflicto -> excluido, `Available` confirmado ->
+  pick oficial, `Unknown` verificado -> pendiente de verificación).

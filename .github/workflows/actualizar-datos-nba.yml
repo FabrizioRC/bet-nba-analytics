@@ -136,6 +136,13 @@ jobs:
         if: ${{ inputs.skip_ingestion != 'true' }}
         run: python scripts/ingest_injury_snapshots.py
 
+      - name: Ingesta NBA Official Injury Report
+        # Fuente complementaria oficial (PDF). No bloquea la generación si falla
+        # (la disponibilidad combinada sigue usando ESPN y los datos antiguos).
+        if: ${{ inputs.skip_ingestion != 'true' }}
+        continue-on-error: true
+        run: python scripts/ingest_nba_official_injuries.py
+
       - name: Generar datos públicos para Claude
         env:
           STANDINGS_OUTCOME: ${{ steps.standings.outcome }}

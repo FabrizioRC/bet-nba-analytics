@@ -12,6 +12,7 @@
 
 import { assessInjuryNote } from "./injury-assessment.ts";
 import { classifyReportType } from "./report-classification.ts";
+import { buildCombinedAvailability, type AvailabilityGameContext, type OfficialRowInput } from "./injury-sources.ts";
 
 export type InjuryRawRow = {
   player_id: string;
@@ -145,6 +146,9 @@ export type InjuryViewOptions = {
   // Días de juego de la jornada (opcional): si se omite, la frescura se
   // calcula solo por antigüedad de la nota (sin contexto de rival/día).
   gameDay?: string | null;
+  // Partido del jugador (opcional): solo se usa para validar la fuente oficial
+  // (fecha, equipos, hora de inicio antes de la que debe publicarse).
+  gameByPlayerId?: Map<string, AvailabilityGameContext | null>;
 };
 
 /**
@@ -228,6 +232,142 @@ export function selectLatestInjuryViews(
     if (!includeUnreported && isUnreportedInjury(row)) continue;
     const view = buildInjuryView(row, options);
     if (!includeUnreported && view.report_type !== "medical") continue;
+    views.push(view);
+  }
+  return views;
+}
+export const NBA_OFFICIAL_SOURCE = "nba_official";
+
+/** ¿La fila es del NBA Official Injury Report? */
+export function isOfficialSource(row: Pick<InjuryRawRow, "source">): boolean {
+  return String(row.source ?? "").toLowerCase() === NBA_OFFICIAL_SOURCE;
+}
+
+/** Reconstruye la fila oficial (partido/equipo/fecha) guardada en `raw_payload`. */
+export function extractOfficialRow(row: InjuryRawRow): OfficialRowInput {
+  const payload = asRecord(row.raw_payload) ?? {};
+  const inner = asRecord(payload.row) ?? {};
+  const report = asRecord(payload.report) ?? {};
+  return {
+    player_name: scalar(inner.player_name) ?? null,
+    team: scalar(inner.team) ?? null,
+    status: scalar(inner.status) ?? row.status,
+    reason: scalar(inner.reason) ?? row.reason,
+    game_date: scalar(inner.game_date) ?? null,
+    game_time_et: scalar(inner.game_time_et) ?? null,
+    matchup: scalar(inner.matchup) ?? null,
+    away_abbr: scalar(inner.away_abbr) ?? null,
+    home_abbr: scalar(inner.home_abbr) ?? null,
+    report_published_at: scalar(report.report_published_at) ?? row.snapshot_at,
+    source_url: scalar(report.source_url) ?? row.source_url,
+    report_time_et: scalar(report.report_time_et) ?? null,
+  };
+}
+
+export type CombinedInjuryView = InjuryView & {
+  availability_status: string;
+  available_confirmed: boolean;
+  confidence: string;
+  presence: string;
+  conflict: boolean;
+  conflict_reason: string | null;
+  pick_eligible: boolean;
+  sources: Array<Record<string, unknown>>;
+  validation_notes: string[];
+  official_status: string | null;
+  official_matchup: string | null;
+  official_game_date: string | null;
+};
+
+/**
+ * Construye las vistas combinadas del MCP a partir de filas de ESPN y del
+ * reporte oficial (ambas en `injury_snapshots`, separadas por `source`).
+ *
+ * - Conserva todos los campos originales de `InjuryView` (compatibilidad).
+ * - Añade el estado combinado, procedencia (`sources`), confianza, conflicto,
+ *   `pick_eligible` y validación por partido.
+ * - `available_confirmed` solo es `true` si `Available` explícito, válido para
+ *   el partido y vigente; un conflicto deja `status=Unknown` y sin pick.
+ */
+export function buildCombinedInjuryViews(
+  rows: InjuryRawRow[],
+  options: InjuryViewOptions & { includeUnreported?: boolean } = {},
+): CombinedInjuryView[] {
+  const now = options.now ?? new Date();
+  const includeUnreported = options.includeUnreported === true;
+  const espnByPlayer = new Map<string, InjuryRawRow[]>();
+  const officialByPlayer = new Map<string, InjuryRawRow[]>();
+  for (const row of rows) {
+    const bucket = isOfficialSource(row) ? officialByPlayer : espnByPlayer;
+    const list = bucket.get(row.player_id) ?? [];
+    list.push(row);
+    bucket.set(row.player_id, list);
+  }
+  const byTimeDesc = (left: InjuryRawRow, right: InjuryRawRow) =>
+    String(right.snapshot_at ?? "").localeCompare(String(left.snapshot_at ?? ""));
+  for (const list of espnByPlayer.values()) list.sort(byTimeDesc);
+  for (const list of officialByPlayer.values()) list.sort(byTimeDesc);
+
+  const playerIds = new Set([...espnByPlayer.keys(), ...officialByPlayer.keys()]);
+  const views: CombinedInjuryView[] = [];
+  for (const playerId of playerIds) {
+    const espnRow = espnByPlayer.get(playerId)?.[0] ?? null;
+    const officialRows = officialByPlayer.get(playerId) ?? [];
+    const officialRow = officialRows[0] ?? null;
+    const game = options.gameByPlayerId?.get(playerId) ?? null;
+    if (!espnRow && !officialRow) continue;
+    const espnView = espnRow ? buildInjuryView(espnRow, options) : null;
+    const officialRowInput = officialRow ? extractOfficialRow(officialRow) : null;
+    const espnSource = espnRow && espnView
+      ? {
+        source: "espn",
+        status: espnView.status,
+        designation: espnView.designation,
+        reason: espnView.reason,
+        source_url: espnView.source_url,
+        snapshot_at: espnRow.snapshot_at,
+        note_published_at: espnView.note_published_at,
+        freshness: espnView.freshness,
+        reliability: espnView.reliability,
+        valid_for_game: espnView.reported,
+        validation_notes: espnView.reported ? [] : ["sin_reporte_espn"],
+      }
+      : null;
+    const combined = buildCombinedAvailability({
+      espn: espnSource,
+      official: officialRowInput,
+      player: {
+        player_id: options.playerById?.get(playerId)?.external_id ?? null,
+        name: options.playerById?.get(playerId)?.full_name ?? null,
+        team: null,
+      },
+      game,
+      gameDay: options.gameDay ?? null,
+      now,
+    });
+    // Vista base: preferir el oficial si existe (es más reciente/específico),
+    // conservando la vista ESPN si no hay oficial.
+    const baseView = officialRow ? buildInjuryView(officialRow, options) : (espnView as InjuryView);
+    const officialMatchup = officialRowInput?.matchup ?? null;
+    const view: CombinedInjuryView = {
+      ...baseView,
+      updated_at: baseView.updated_at,
+      availability_status: combined.status,
+      available_confirmed: combined.available_confirmed,
+      confidence: combined.confidence,
+      presence: combined.presence,
+      conflict: combined.conflict,
+      conflict_reason: combined.conflict_reason,
+      pick_eligible: combined.pick_eligible,
+      sources: combined.sources as unknown as Array<Record<string, unknown>>,
+      validation_notes: combined.validation_notes,
+      official_status: officialRowInput?.status ?? null,
+      official_matchup: officialMatchup,
+      official_game_date: officialRowInput?.game_date ?? null,
+    };
+    const hasRealReport = (espnView?.reported ?? false) || officialRow !== null;
+    if (!includeUnreported && !hasRealReport) continue;
+    if (!includeUnreported && view.report_type !== "medical" && officialRow === null) continue;
     views.push(view);
   }
   return views;

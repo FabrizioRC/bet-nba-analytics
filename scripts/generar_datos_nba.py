@@ -877,10 +877,12 @@ def build_players_payload(
     season_stats: dict[str, list[dict[str, Any]]],
     game_logs: dict[str, list[dict[str, Any]]],
     injury_by_player: dict[str, dict[str, Any]],
+    official_by_player: dict[str, list[dict[str, Any]]] | None = None,
     now_utc: str,
     game_day: str | None = None,
 ) -> list[dict[str, Any]]:
     """Jugadores de la jornada primero; el resto de activos con sus últimos 15."""
+    official_by_player = official_by_player or {}
     day_opponents = jornada_opponents(game_rows, teams)
     teams_index = list(teams.values())
     upcoming_by_team: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -903,10 +905,14 @@ def build_players_payload(
         game_id = None
         is_home: bool | None = None
         opponent = None
+        matchup_label: str | None = None
         if matchup:
             game, opponent = matchup
             game_id = str(game.get("external_id") or "")
             is_home = str(game.get("home_team_id")) == team_id
+            away_abbr = (teams.get(str(game.get("away_team_id"))) or {}).get("abbreviation") or ""
+            home_abbr = (teams.get(str(game.get("home_team_id"))) or {}).get("abbreviation") or ""
+            matchup_label = f"{away_abbr}@{home_abbr}" if away_abbr and home_abbr else None
 
         entry = build_player_section(
             player=player,
@@ -922,6 +928,14 @@ def build_players_payload(
             game_day=game_day,
             teams_index=teams_index,
             assessment_opponent=day_opponents.get(team.get("abbreviation") or ""),
+            official_injuries=official_injuries_for_player(
+                official_by_player,
+                player_id,
+                game_day=game_day,
+                matchup=matchup_label,
+                team_name=team.get("name"),
+            ),
+            game_start_utc=_game_start_for_player(matchup, team_id),
         )
         entry["position"] = player.get("position")
         entry["profile"] = player.get("profile")
@@ -936,6 +950,17 @@ def build_players_payload(
         )
     )
     return payload
+
+
+def _game_start_for_player(
+    matchup: tuple[dict[str, Any], dict[str, Any]] | None,
+    team_id: str | None,
+) -> str | None:
+    """`start_time_utc` del partido del jugador (para validar la fuente oficial)."""
+    if not matchup:
+        return None
+    game, _opponent = matchup
+    return game.get("start_time_utc") or None
 
 
 def jornada_opponents(
@@ -984,6 +1009,55 @@ def jornada_injuries(
         upcoming_opponents=upcoming_opponents,
     )
     return by_player, section
+
+
+def official_injuries_by_player(
+    injury_rows: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Filas `source="nba_official"` agrupadas por jugador (más reciente primero)."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in injury_rows:
+        if str(row.get("source") or "").lower() != "nba_official":
+            continue
+        player_id = str(row.get("player_id") or "")
+        if not player_id:
+            continue
+        grouped.setdefault(player_id, []).append(row)
+    for rows in grouped.values():
+        rows.sort(key=lambda item: str(item.get("snapshot_at") or ""), reverse=True)
+    return grouped
+
+
+def official_injuries_for_player(
+    official_by_player: dict[str, list[dict[str, Any]]],
+    player_id: str,
+    *,
+    game_day: str | None = None,
+    matchup: str | None = None,
+    team_name: str | None = None,
+) -> list[dict[str, Any]]:
+    """Filas oficiales del jugador que casan con jornada/partido/equipo.
+
+    Usa `raw_payload.row` (partido, fecha, equipo) guardado por la ingesta.
+    """
+    rows = official_by_player.get(str(player_id)) or []
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
+        inner = payload.get("row") if isinstance(payload.get("row"), dict) else {}
+        game_date = inner.get("game_date")
+        if game_day and game_date and str(game_date)[:10] != str(game_day)[:10]:
+            continue
+        row_matchup = str(inner.get("matchup") or "").upper()
+        if matchup and row_matchup and row_matchup != matchup.upper():
+            continue
+        row_team = str(inner.get("team") or "").strip().lower()
+        if team_name and row_team and row_team != str(team_name).strip().lower():
+            # El equipo del reporte puede venir como nombre completo o abbr.
+            if row_team != str(team_name).strip().lower():
+                continue
+        matched.append(row)
+    return matched
 
 
 def load_saved_profiles() -> dict[int, dict[str, Any]]:
@@ -1060,8 +1134,15 @@ def generate(
     standings = build_standings_lookup(client, season)
 
     injury_rows = fetch_injuries(client)
+    # ESPN y NBA Official conviven en `injury_snapshots` (columna `source`).
+    # `by_player` para `availability` base usa solo ESPN (compatibilidad); las
+    # filas oficiales se cruzan aparte por jugador/partido.
+    espn_injury_rows = [
+        row for row in injury_rows if str(row.get("source") or "").lower() != "nba_official"
+    ]
+    official_by_player = official_injuries_by_player(injury_rows)
     injury_by_player, injuries_section = jornada_injuries(
-        injury_rows,
+        espn_injury_rows,
         raw_players,
         teams,
         now_utc=now.isoformat(),
@@ -1140,6 +1221,7 @@ def generate(
         season_stats=season_stats,
         game_logs=game_logs,
         injury_by_player=injury_by_player,
+        official_by_player=official_by_player,
         now_utc=now.isoformat(),
         game_day=jornada_day.isoformat(),
     )

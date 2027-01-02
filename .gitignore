@@ -49,3 +49,6 @@ next-env.d.ts
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Salidas locales de la Skill bet-nba-analyst (cuotas cruzadas, historial)
+/reports/
