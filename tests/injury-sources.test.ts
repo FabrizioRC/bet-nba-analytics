@@ -261,3 +261,51 @@ test("not yet submitted / jugador no listado no generan fila oficial ni Availabl
   });
   assert.equal(legacy.length, 1);
 });
+
+test("conflicto en la vista MCP: status legacy no expone Available sin confirmar", () => {
+  const espnRow: InjuryRawRow = {
+    player_id: "p-sarr",
+    team_id: "t-bos",
+    snapshot_at: "2027-01-01T21:00:00+00:00",
+    status: "Day-To-Day",
+    designation: "Day-To-Day",
+    reason: "Sarr is day-to-day with a thumb sprain",
+    source: "espn",
+    source_url: "https://www.espn.com/nba/player/_/id/1",
+    raw_payload: { status: "Day-To-Day", date: "2027-01-01T20:00:00+00:00", derived: { reported: true } },
+  };
+  const officialRow: InjuryRawRow = {
+    player_id: "p-sarr",
+    team_id: "t-bos",
+    snapshot_at: "2027-01-01T22:00:00+00:00",
+    status: "Available",
+    designation: "Available",
+    reason: null,
+    source: "nba_official",
+    source_url: "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2027-01-01_05_00PM.pdf",
+    raw_payload: {
+      report: { report_published_at: "2027-01-01T22:00:00+00:00", source_url: "u", report_time_et: "17:00" },
+      row: { player_name: "Sarr, Alex", team: "Boston Celtics", status: "Available", game_date: "2027-01-01", game_time_et: "09:30", matchup: "BOS@UTA" },
+      derived: { reported: true },
+    },
+  };
+  const players = new Map([["p-sarr", { external_id: 1, full_name: "Alex Sarr" }]]);
+  const teams = new Map([["t-bos", "BOS"]]);
+  const views = buildCombinedInjuryViews([espnRow, officialRow], {
+    now: NOW,
+    playerById: players,
+    teamAbbreviationById: teams,
+    gameDay: "2027-01-01",
+    gameByPlayerId: new Map([["p-sarr", GAME]]),
+  });
+  assert.equal(views.length, 1);
+  const view = views[0];
+  assert.equal(view.availability_status, "Unknown");
+  assert.equal(view.conflict, true);
+  assert.equal(view.available_confirmed, false);
+  assert.equal(view.pick_eligible, false);
+  assert.notEqual(view.status, "Available");
+  assert.notEqual(view.designation, "Available");
+  assert.equal(view.official_status, "Available");
+  assert.equal(view.status, "Day-To-Day");
+});

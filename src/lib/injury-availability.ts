@@ -346,11 +346,18 @@ export function buildCombinedInjuryViews(
       now,
     });
     // Vista base: preferir el oficial si existe (es más reciente/específico),
-    // conservando la vista ESPN si no hay oficial.
-    const baseView = officialRow ? buildInjuryView(officialRow, options) : (espnView as InjuryView);
+    // conservando la vista ESPN si no hay oficial. Si el estado combinado es
+    // Unknown (conflicto/validación fallida), el campo legacy `status` NO debe
+    // mostrar un Available oficial sin confirmar: se usa la vista ESPN.
+    const useOfficialBase = officialRow !== null && combined.status !== "Unknown";
+    const baseView = useOfficialBase
+      ? buildInjuryView(officialRow, options)
+      : ((espnView ?? buildInjuryView(officialRow as InjuryRawRow, options)) as InjuryView);
     const officialMatchup = officialRowInput?.matchup ?? null;
     const view: CombinedInjuryView = {
       ...baseView,
+      // El estado combinado manda en `designation` (nunca `Available` sin confirmar).
+      designation: combined.status,
       updated_at: baseView.updated_at,
       availability_status: combined.status,
       available_confirmed: combined.available_confirmed,
