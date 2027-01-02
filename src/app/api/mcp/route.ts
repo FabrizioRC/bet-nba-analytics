@@ -814,28 +814,55 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         .in("game_date", [today, tomorrow]);
       type GameContext = {
         game_id: string | null;
+        game_date: string | null;
         away: { abbreviation: string | null };
         home: { abbreviation: string | null };
         start_time_utc: string | null;
       };
-      const gameByTeam = new Map<string, GameContext>();
-      for (const game of (gameData ?? []) as Array<{ external_id: string; start_time_utc: string | null; away_team_id: string; home_team_id: string }>) {
+      // Un equipo puede jugar dos días seguidos (hoy y mañana): se indexa por
+      // equipo + fecha para no mezclar partidos.
+      const gamesByTeamDate = new Map<string, GameContext>();
+      const gamesByTeam = new Map<string, GameContext[]>();
+      for (const game of (gameData ?? []) as Array<{ external_id: string; start_time_utc: string | null; game_date: string | null; away_team_id: string; home_team_id: string }>) {
         const context: GameContext = {
           game_id: game.external_id,
+          game_date: game.game_date,
           away: { abbreviation: teamsMap.get(game.away_team_id) ?? null },
           home: { abbreviation: teamsMap.get(game.home_team_id) ?? null },
           start_time_utc: game.start_time_utc,
         };
-        gameByTeam.set(game.away_team_id, context);
-        gameByTeam.set(game.home_team_id, context);
+        for (const teamId of [game.away_team_id, game.home_team_id]) {
+          gamesByTeamDate.set(`${teamId}:${String(game.game_date ?? "").slice(0, 10)}`, context);
+          const list = gamesByTeam.get(teamId) ?? [];
+          list.push(context);
+          gamesByTeam.set(teamId, list);
+        }
       }
-      const gameByPlayerId = new Map<string, GameContext>();
       const playerTeamByPlayer = new Map<string, string | null>();
+      const officialDateByPlayer = new Map<string, string>();
       for (const row of candidateRows) {
         if (!playerTeamByPlayer.has(row.player_id)) playerTeamByPlayer.set(row.player_id, row.team_id ?? null);
+        if (!officialDateByPlayer.has(row.player_id)) {
+          const payload = (row.raw_payload ?? {}) as Record<string, unknown>;
+          const inner = (payload.row ?? {}) as Record<string, unknown>;
+          const gameDate = typeof inner.game_date === "string" ? inner.game_date.slice(0, 10) : null;
+          if (gameDate) officialDateByPlayer.set(row.player_id, gameDate);
+        }
       }
+      const gameByPlayerId = new Map<string, GameContext>();
       for (const [playerId, teamId] of playerTeamByPlayer) {
-        if (teamId && gameByTeam.has(teamId)) gameByPlayerId.set(playerId, gameByTeam.get(teamId)!);
+        if (!teamId) continue;
+        const wantedDate = officialDateByPlayer.get(playerId);
+        if (wantedDate && gamesByTeamDate.has(`${teamId}:${wantedDate}`)) {
+          gameByPlayerId.set(playerId, gamesByTeamDate.get(`${teamId}:${wantedDate}`)!);
+          continue;
+        }
+        const list = gamesByTeam.get(teamId) ?? [];
+        if (list.length) {
+          // Próximo partido (hoy si existe, si no el siguiente).
+          list.sort((a, b) => String(a.game_date ?? "").localeCompare(String(b.game_date ?? "")));
+          gameByPlayerId.set(playerId, list[0]);
+        }
       }
 
       const views = buildCombinedInjuryViews(candidateRows, {
