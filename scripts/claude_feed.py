@@ -450,6 +450,11 @@ def combine_availability(
         "validation_notes": combined["validation_notes"],
         "freshness": combined["freshness"],
         "reliability": combined["reliability"],
+        # Paridad con el feed live: estados crudos de cada fuente.
+        "espn_status": (espn_row or {}).get("status"),
+        "official_status": (official or {}).get("status"),
+        "official_matchup": (official or {}).get("matchup"),
+        "official_game_date": (official or {}).get("game_date"),
     }
 
 
