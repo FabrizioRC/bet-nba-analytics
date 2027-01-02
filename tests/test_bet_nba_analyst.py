@@ -342,6 +342,42 @@ class EvaluatePlayersTests(unittest.TestCase):
         self.assertIn("nba_official=Available", item["availability_note"])
         self.assertEqual(result["candidate_summary"]["official_picks"], 0)
 
+    def test_conflict_reason_is_not_overwritten_by_stats_exclusion(self):
+        data = {
+            "games": [{"game_id": "g1"}],
+            "players": [
+                eligible_player(
+                    1,
+                    "Hepburn",
+                    status="Day-To-Day",
+                    season=None,
+                    last_5=None,
+                    last_10=None,
+                    last_15=None,
+                    last_15_games=[],
+                    availability={
+                        "status": "Day-To-Day",
+                        "available": False,
+                        "availability_status": "Unknown",
+                        "available_confirmed": False,
+                        "pick_eligible": False,
+                        "conflict": True,
+                        "conflict_reason": "espn=Day-To-Day | nba_official=Available",
+                        "sources": [
+                            {"source": "espn", "status": "Day-To-Day"},
+                            {"source": "nba_official", "status": "Available"},
+                        ],
+                    },
+                ),
+            ],
+        }
+        result = bet_nba_analyst.evaluate_players(data, bet_nba_analyst.DEFAULT_CONFIG)
+        item = result["evaluated"][0]
+        self.assertFalse(item["eligible"])
+        self.assertEqual(item["exclusion_reason"], "conflicto de fuentes de disponibilidad")
+        self.assertEqual(item["availability_basis"], "conflicto")
+        self.assertEqual(result["candidates"], [])
+
     def test_official_available_confirms_official_pick(self):
         data = {
             "games": [{"game_id": "g1"}],

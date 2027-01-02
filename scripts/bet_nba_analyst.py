@@ -408,9 +408,9 @@ def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, 
             exclusion_reason = "disponibilidad no confirmada"
         if exclusion_reason is None and len(recent_games) < min_recent_games:
             exclusion_reason = "muestra insuficiente de partidos recientes"
-        elif require_season_stats and not _has_stats(player.get("season")):
+        elif exclusion_reason is None and require_season_stats and not _has_stats(player.get("season")):
             exclusion_reason = "sin estadísticas de temporada"
-        elif require_recent_stats and not any(
+        elif exclusion_reason is None and require_recent_stats and not any(
             _has_stats(player.get(key)) for key in ("last_5", "last_10", "last_15")
         ):
             exclusion_reason = "sin estadísticas recientes"

@@ -52,6 +52,30 @@ seguros y lo avisa.
 7. Escribir candidatos completos, reporte e historial. No limitar a 10 candidatos
    (`max_candidates: null` por defecto).
 
+## Disponibilidad combinada (ESPN + NBA Official)
+
+El feed `datos.json` y el MCP `get_injuries` exponen la disponibilidad combinada
+en `players[].availability`: `availability_status`, `available_confirmed`,
+`confidence`, `presence`, `conflict`, `conflict_reason`, `pick_eligible`,
+`sources[]` (procedencia: `source`, `source_url`, `snapshot_at`, `freshness`,
+`reliability`, `valid_for_game`, `validation_notes`), `espn_status`,
+`official_status`, `official_matchup`, `official_game_date`.
+
+Reglas de consumo (no se pueden relajar):
+
+- `conflict: true` → el jugador queda excluido del análisis y **nunca** es pick
+  oficial ni recomendación de apuesta (se conserva `Unknown`).
+- Solo `availability_status == "available"` (con `available_confirmed: true` y
+  `pick_eligible: true`) puede ser pick oficial (`candidate_status: confirmed`).
+- `availability_status` `out`/`questionable`/`doubtful`/`probable`/`day-to-day`
+  → excluido.
+- `availability_status: Unknown` verificado por uso reciente → candidato
+  `pending_verification` (conserva `Unknown`, sin recomendación de apuesta).
+- `NOT YET SUBMITTED`, jugadores no listados, reportes posteriores al inicio y
+  conflictos nunca se convierten en `Available`.
+- Feeds antiguos sin `availability_status` (solo ESPN) siguen funcionando con
+  `availability.status` (compatibilidad).
+
 ## Candidatos oficiales vs pendientes de verificación
 
 - `candidate_status: confirmed` → solo si la disponibilidad viene de un reporte
