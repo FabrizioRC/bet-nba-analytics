@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT_DIR / "scripts"
@@ -21,9 +22,10 @@ from claude_feed import (  # noqa: E402
 )
 from generar_datos_nba import (  # noqa: E402
     game_day_window,
-    normalize_odds,
     official_injuries_by_player,
     official_injuries_for_player,
+    resolve_date,
+    resolve_jornada,
     validate_data,
 )
 
@@ -44,38 +46,76 @@ def stat_row(**overrides):
 
 
 class ClaudeFeedTests(unittest.TestCase):
+    def test_resolve_date_uses_peru_timezone(self) -> None:
+        with mock.patch("generar_datos_nba.datetime") as mocked_datetime:
+            mocked_datetime.now.return_value = datetime(
+                2027, 1, 1, 22, 30, tzinfo=timezone(timedelta(hours=-5))
+            )
+            resolved = resolve_date(None)
+        self.assertEqual(resolved, date(2027, 1, 1))
+
     def test_game_day_window_uses_eastern_day(self) -> None:
         start, end = game_day_window(date(2026, 12, 25))
         # 00:00 ET del 25 = 05:00 UTC (EST = UTC-5)
         self.assertEqual(start, "2026-12-25T05:00:00+00:00")
         self.assertEqual(end, "2026-12-26T05:00:00+00:00")
 
-    def test_normalize_odds_uses_spread_team(self) -> None:
-        # ESPN: `spread` es la línea del local y LAL es el favorito en casa.
-        odds = normalize_odds(
-            {"spread": -4.5, "total": 224.5, "spread_team": "LAL", "details": "LAL -4.5"},
-            "GSW",
-            "LAL",
-        )
-        assert odds is not None
-        self.assertEqual(odds["spread_team"], "LAL")
-        self.assertEqual(odds["spread"], -4.5)
-        self.assertEqual(odds["home_spread"], -4.5)
-        self.assertEqual(odds["away_spread"], 4.5)
-        self.assertEqual(odds["total"], 224.5)
+    def test_resolve_jornada_diurna_analiza_solo_partidos_no_iniciados(self) -> None:
+        class FakeClient:
+            def select(self, table, columns, params):
+                if params.get("game_date"):
+                    day = params["game_date"].removeprefix("eq.")
+                    if day == "2027-01-01":
+                        return [
+                            {"external_id": "0022600486", "status": "finished", "start_time_utc": "2027-01-01T22:00:00+00:00"},
+                            {"external_id": "0022600487", "status": "scheduled", "start_time_utc": "2027-01-01T23:00:00+00:00"},
+                        ]
+                start = params.get("start_time_utc", "")
+                if "2027-01-01T" in start:
+                    return [
+                        {"external_id": "0022600486", "status": "finished", "start_time_utc": "2027-01-01T22:00:00+00:00"},
+                        {"external_id": "0022600487", "status": "scheduled", "start_time_utc": "2027-01-01T23:00:00+00:00"},
+                    ]
+                if "2027-01-02T" in start:
+                    return [
+                        {"external_id": "0022600492", "status": "scheduled", "start_time_utc": "2027-01-03T00:00:00+00:00"},
+                    ]
+                return []
 
-    def test_normalize_odds_handles_away_favourite(self) -> None:
-        # ESPN: local NYK recibe +5.5 cuando el visitante SAS es favorito (SA -5.5).
-        odds = normalize_odds(
-            {"spread": 5.5, "total": 210.0, "spread_team": "SAS", "details": "SAS -5.5"},
-            "SAS",
-            "NYK",
+        jornada, games, status, warnings = resolve_jornada(
+            FakeClient(),
+            date(2027, 1, 1),
+            now_utc=datetime(2027, 1, 1, 21, 0, tzinfo=timezone.utc),
         )
-        assert odds is not None
-        self.assertEqual(odds["spread_team"], "SAS")
-        self.assertEqual(odds["spread"], -5.5)
-        self.assertEqual(odds["away_spread"], -5.5)
-        self.assertEqual(odds["home_spread"], 5.5)
+        self.assertEqual(jornada, date(2027, 1, 1))
+        self.assertEqual(status, "hoy")
+        self.assertEqual([game["external_id"] for game in games], ["0022600487"])
+        self.assertTrue(any("excluyen" in warning for warning in warnings))
+
+    def test_resolve_jornada_nocturna_busca_siguiente_jornada_pendiente(self) -> None:
+        class FakeClient:
+            def select(self, table, columns, params):
+                if "2027-01-01T" in params.get("start_time_utc", ""):
+                    return [
+                        {"external_id": "0022600486", "status": "finished", "start_time_utc": "2027-01-01T22:00:00+00:00"},
+                        {"external_id": "0022600487", "status": "in_progress", "start_time_utc": "2027-01-01T23:00:00+00:00"},
+                    ]
+                if "2027-01-02T" in params.get("start_time_utc", ""):
+                    return [
+                        {"external_id": "0022600492", "status": "scheduled", "start_time_utc": "2027-01-03T00:00:00+00:00"},
+                        {"external_id": "0022600493", "status": "finished", "start_time_utc": "2027-01-02T23:00:00+00:00"},
+                    ]
+                return []
+
+        jornada, games, status, warnings = resolve_jornada(
+            FakeClient(),
+            date(2027, 1, 1),
+            now_utc=datetime(2027, 1, 2, 3, 36, tzinfo=timezone.utc),
+        )
+        self.assertEqual(jornada, date(2027, 1, 2))
+        self.assertEqual(status, "siguiente")
+        self.assertEqual([game["external_id"] for game in games], ["0022600492"])
+        self.assertTrue(any("ya comenzaron" in warning for warning in warnings))
 
     def test_game_log_entry_computes_combos(self) -> None:
         entry = game_log_entry(

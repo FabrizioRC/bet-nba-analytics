@@ -5,7 +5,6 @@ Fuentes reales, todas gratuitas y sin claves en el repo:
 - Supabase (SUPABASE_SERVICE_ROLE_KEY en el entorno): partidos, jugadores,
   estadísticas por partido, estadísticas de temporada, lesiones y calendario.
 - NBA Stats (`nba_api`): catálogo de jugadores activos (posición, equipo).
-- ESPN (API pública): cuotas de la jornada (spread, total, moneyline).
 
 Uso local:
     .\\.venv\\Scripts\\python.exe scripts\\generar_datos_nba.py
@@ -57,10 +56,8 @@ DATA_PATH = PUBLIC_DIR / "datos.json"
 SUMMARY_PATH = PUBLIC_DIR / "resumen.txt"
 PROFILES_PATH = PUBLIC_DIR / "jugadores_perfil.json"
 NBA_TIME_ZONE = ZoneInfo("America/New_York")
+PERU_TIME_ZONE = ZoneInfo("America/Lima")
 GENERATED_BY = "generar_datos_nba.py"
-
-ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
-ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
 
 ESPN_TEAM_ABBREVIATIONS = {
     "GS": "GSW",
@@ -100,7 +97,7 @@ def current_season(moment: datetime) -> str:
 
 def resolve_date(value: str | None) -> date:
     if not value:
-        return datetime.now(NBA_TIME_ZONE).date()
+        return datetime.now(PERU_TIME_ZONE).date()
     try:
         return date.fromisoformat(value)
     except ValueError as error:
@@ -379,236 +376,6 @@ def fetch_injuries(client: SupabaseREST) -> list[dict[str, Any]]:
     return rows
 
 
-# ---------------------------------------------------------------------------
-# ESPN: cuotas de la jornada
-# ---------------------------------------------------------------------------
-
-
-def http_json(url: str, params: dict[str, str]) -> dict[str, Any]:
-    full_url = f"{url}?{urlencode(params)}"
-    request = Request(
-        full_url,
-        headers={"User-Agent": "BET-NBA-Analytics/1.0", "Accept": "application/json"},
-    )
-    for attempt in range(3):
-        try:
-            with urlopen(request, timeout=30) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-                return payload if isinstance(payload, dict) else {}
-        except Exception as error:  # noqa: BLE001
-            if attempt == 2:
-                LOGGER.warning("ESPN %s falló: %s", url, error)
-                return {}
-            _time.sleep(2**attempt)
-    return {}
-
-
-def espn_abbreviation(value: str | None) -> str:
-    text = (value or "").strip().upper()
-    return ESPN_TEAM_ABBREVIATIONS.get(text, text)
-
-
-def odds_number(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def american_odds_to_int(value: Any) -> int | None:
-    """ESPN suele dar el moneyline como cadena ('-216', '+180')."""
-    if value is None or value == "":
-        return None
-    try:
-        return int(str(value).strip().replace("+", ""))
-    except (TypeError, ValueError):
-        return None
-
-
-def moneyline_from_odds(side: dict[str, Any] | None, moneylines: dict[str, Any] | None) -> int | None:
-    if isinstance(moneylines, dict):
-        close = moneylines.get("close") or moneylines.get("open") or {}
-        if isinstance(close, dict):
-            value = american_odds_to_int(close.get("odds"))
-            if value is not None:
-                return value
-    if isinstance(side, dict):
-        return american_odds_to_int(side.get("moneyLine"))
-    return None
-
-
-def fetch_espn_games_for_day(day: date) -> list[dict[str, Any]]:
-    payload = http_json(ESPN_SCOREBOARD, {"dates": day.strftime("%Y%m%d"), "limit": "60"})
-    games: list[dict[str, Any]] = []
-    for event in payload.get("events") or []:
-        competition = (event.get("competitions") or [{}])[0]
-        competitors = competition.get("competitors") or []
-        away = next((item for item in competitors if item.get("homeAway") == "away"), None)
-        home = next((item for item in competitors if item.get("homeAway") == "home"), None)
-        if not away or not home:
-            continue
-        odds = (competition.get("odds") or [{}])[0]
-        provider = odds.get("provider")
-        provider_name = provider.get("name") if isinstance(provider, dict) else None
-        away_odds = odds.get("awayTeamOdds") if isinstance(odds.get("awayTeamOdds"), dict) else {}
-        home_odds = odds.get("homeTeamOdds") if isinstance(odds.get("homeTeamOdds"), dict) else {}
-        moneylines = odds.get("moneyline") if isinstance(odds.get("moneyline"), dict) else {}
-        spread = odds_number(odds.get("spread"))
-        details = str(odds.get("details") or "")
-        spread_team_pick = details.split()[0].upper() if details else None
-        if spread_team_pick is None and odds.get("spread") is not None:
-            if away_odds.get("favorite"):
-                spread_team_pick = espn_abbreviation((away.get("team") or {}).get("abbreviation"))
-            elif home_odds.get("favorite"):
-                spread_team_pick = espn_abbreviation((home.get("team") or {}).get("abbreviation"))
-        games.append(
-            {
-                "espn_id": str(event.get("id") or ""),
-                "date_et": normalize_z(event.get("date")),
-                "status": str(((event.get("status") or {}).get("type") or {}).get("state") or ""),
-                "away_abbr": espn_abbreviation((away.get("team") or {}).get("abbreviation")),
-                "home_abbr": espn_abbreviation((home.get("team") or {}).get("abbreviation")),
-                "spread": spread,
-                "spread_team": espn_abbreviation(spread_team_pick) if spread_team_pick else None,
-                "total": odds_number(odds.get("overUnder")),
-                "details": details or None,
-                "away_moneyline": moneyline_from_odds(away_odds, (moneylines or {}).get("away") if isinstance(moneylines, dict) else None),
-                "home_moneyline": moneyline_from_odds(home_odds, (moneylines or {}).get("home") if isinstance(moneylines, dict) else None),
-                "provider": provider_name or "espn",
-            }
-        )
-    return games
-
-
-def fetch_espn_summary_odds(event_id: str) -> dict[str, Any] | None:
-    payload = http_json(ESPN_SUMMARY, {"event": event_id})
-    pickcenter = payload.get("pickcenter") or []
-    pick = pickcenter[0] if pickcenter and isinstance(pickcenter[0], dict) else None
-    if not pick:
-        return None
-    provider = pick.get("provider")
-    provider_name = pick.get("name") if isinstance(provider, dict) else None
-    moneylines = pick.get("moneyline") if isinstance(pick.get("moneyline"), dict) else {}
-    return {
-        "spread": odds_number(pick.get("spread")),
-        "total": odds_number(pick.get("overUnder")),
-        "details": pick.get("details"),
-        "away_moneyline": moneyline_from_odds(
-            pick.get("awayTeamOdds"),
-            (moneylines or {}).get("away") if isinstance(moneylines, dict) else None,
-        ),
-        "home_moneyline": moneyline_from_odds(
-            pick.get("homeTeamOdds"),
-            (moneylines or {}).get("home") if isinstance(moneylines, dict) else None,
-        ),
-        "provider": provider_name or "espn",
-    }
-
-
-def normalize_odds(raw: dict[str, Any], away_abbr: str, home_abbr: str) -> dict[str, Any] | None:
-    """ESPN expone `spread` como la línea del LOCAL; se normaliza a favorito negativo."""
-    spread = odds_number(raw.get("spread"))
-    total = odds_number(raw.get("total"))
-    if spread is None and total is None:
-        return None
-    spread_team = None
-    home_spread = None
-    away_spread = None
-    favourite_line = None
-    if spread is not None:
-        details = str(raw.get("details") or "").upper()
-        favourite = espn_abbreviation(str(raw.get("spread_team") or "")) or None
-        if not favourite:
-            favourite = next(
-                (abbr for abbr in (away_abbr, home_abbr) if abbr and details.startswith(abbr)),
-                None,
-            )
-        if not favourite:
-            favourite = home_abbr if spread < 0 else away_abbr
-        spread_team = favourite
-        home_spread = round(spread, 1)
-        away_spread = round(-spread, 1)
-        favourite_line = round(-abs(spread), 1)
-    return {
-        "spread": favourite_line,
-        "spread_team": spread_team,
-        "home_spread": home_spread,
-        "away_spread": away_spread,
-        "total": round(total, 1) if total is not None else None,
-        "away_moneyline": raw.get("away_moneyline"),
-        "home_moneyline": raw.get("home_moneyline"),
-        "provider": raw.get("provider") or "espn",
-    }
-
-
-def resolve_odds(
-    game_rows: list[dict[str, Any]],
-    teams: dict[str, dict[str, Any]],
-    day: date,
-    *,
-    warnings: list[str],
-    use_summary_fallback: bool = True,
-) -> dict[str, dict[str, Any]]:
-    """Empareja partidos de Supabase con cuotas ESPN por equipos (y hora si hay varias)."""
-    candidates: list[dict[str, Any]] = []
-    for offset in (0, -1, 1):
-        candidates.extend(fetch_espn_games_for_day(day + timedelta(days=offset)))
-
-    matched: dict[str, dict[str, Any]] = {}
-    used_event_ids: set[str] = set()
-    for game in game_rows:
-        away_abbr = str((teams.get(str(game.get("away_team_id"))) or {}).get("abbreviation") or "")
-        home_abbr = str((teams.get(str(game.get("home_team_id"))) or {}).get("abbreviation") or "")
-
-        def pick() -> tuple[dict[str, Any], float] | None:
-            best: tuple[dict[str, Any], float] | None = None
-            for item in candidates:
-                if item["espn_id"] in used_event_ids:
-                    continue
-                if item["away_abbr"] != away_abbr or item["home_abbr"] != home_abbr:
-                    continue
-                diff = 0.0
-                game_time = normalize_z(game.get("start_time_utc"))
-                if game_time and item.get("date_et"):
-                    try:
-                        diff = abs(
-                            (datetime.fromisoformat(game_time) - datetime.fromisoformat(item["date_et"])).total_seconds()
-                        ) / 60
-                    except ValueError:
-                        diff = 1e9
-                if best is None or diff < best[1]:
-                    best = (item, diff)
-            return best
-
-        found = pick()
-        if found and found[1] > 600:
-            found = None
-        if found is None:
-            if use_summary_fallback:
-                for item in candidates:
-                    if item["away_abbr"] == away_abbr and item["home_abbr"] == home_abbr and item["espn_id"] not in used_event_ids:
-                        raw = fetch_espn_summary_odds(item["espn_id"])
-                        if raw:
-                            normalized = normalize_odds(raw, away_abbr, home_abbr)
-                            if normalized:
-                                matched[str(game.get("external_id"))] = normalized
-                                used_event_ids.add(item["espn_id"])
-                        break
-            continue
-        item, _ = found
-        used_event_ids.add(item["espn_id"])
-        normalized = normalize_odds(item, away_abbr, home_abbr)
-        if normalized:
-            matched[str(game.get("external_id"))] = normalized
-
-    if game_rows and not matched:
-        warnings.append(
-            "Cuotas (spread/total) no disponibles para esta jornada: ESPN no publicó líneas para estos partidos."
-        )
-    return matched
-
 
 # ---------------------------------------------------------------------------
 # nba_api: catálogo de jugadores activos (posición y equipo actual)
@@ -676,15 +443,45 @@ def game_side(team: dict[str, Any] | None, home: bool) -> dict[str, Any]:
     }
 
 
-def resolve_jornada(client: SupabaseREST, day: date) -> tuple[date, list[dict[str, Any]], str, list[str]]:
-    """Jornada a analizar: hoy si aún tiene partidos por jugar; si no, la próxima."""
+def _pending_game(row: dict[str, Any], now_utc: datetime) -> bool:
+    """Indica si una partida todavía puede analizarse antes de comenzar."""
+    status = str(row.get("status") or "").strip().lower()
+    if status in {"in_progress", "finished", "final", "cancelled", "postponed"}:
+        return False
+
+    start_text = str(row.get("start_time_utc") or "").strip()
+    if not start_text:
+        return status in {"", "scheduled", "pre_game"}
+    try:
+        start = datetime.fromisoformat(normalize_z(start_text))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        return status not in {"in_progress", "finished", "final", "cancelled", "postponed"} and start > now_utc
+    except (TypeError, ValueError):
+        return status in {"", "scheduled", "pre_game"}
+
+
+def resolve_jornada(
+    client: SupabaseREST,
+    day: date,
+    now_utc: datetime | None = None,
+) -> tuple[date, list[dict[str, Any]], str, list[str]]:
+    """Jornada a analizar: hoy solo con partidos aún no comenzados; si no, la próxima."""
     warnings: list[str] = []
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     start_utc, end_utc = game_day_window(day)
     rows = fetch_games_in_window(client, start_utc, end_utc)
     if not rows:
         rows = fetch_games_by_date(client, day)
-    if rows and any(row.get("status") in {"scheduled", "in_progress"} for row in rows):
-        return day, rows, "hoy", warnings
+    pending_rows = [row for row in rows if _pending_game(row, now)]
+    if pending_rows:
+        if len(pending_rows) != len(rows):
+            warnings.append(
+                f"Se excluyen partidos ya comenzados o finalizados del {day.isoformat()}."
+            )
+        return day, pending_rows, "hoy", warnings
 
     for offset in range(1, 15):
         probe = day + timedelta(days=offset)
@@ -692,17 +489,17 @@ def resolve_jornada(client: SupabaseREST, day: date) -> tuple[date, list[dict[st
         candidate_rows = fetch_games_in_window(client, probe_start, probe_end)
         if not candidate_rows:
             candidate_rows = fetch_games_by_date(client, probe)
-        if candidate_rows:
+        pending_candidate_rows = [row for row in candidate_rows if _pending_game(row, now)]
+        if pending_candidate_rows:
             if rows:
                 warnings.append(
-                    f"Los partidos del {day.isoformat()} ya finalizaron; se usa la jornada del {probe.isoformat()}."
+                    f"Los partidos del {day.isoformat()} ya comenzaron o finalizaron; "
+                    f"se usa la jornada del {probe.isoformat()}."
                 )
             else:
                 warnings.append(f"No hay partidos el {day.isoformat()}; se usa la próxima jornada disponible.")
-            return probe, candidate_rows, "siguiente", warnings
+            return probe, pending_candidate_rows, "siguiente", warnings
 
-    if rows:
-        return day, rows, "hoy", warnings
     warnings.append("No se encontraron jornadas próximas en el calendario.")
     return day, [], "vacia", warnings
 
@@ -1096,7 +893,6 @@ def generate(
     day: date,
     *,
     season_override: str | None = None,
-    use_summary_fallback: bool = True,
     offline: bool = False,
 ) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
@@ -1108,7 +904,11 @@ def generate(
         raise GenerationError("No hay equipos en Supabase")
 
     raw_players = fetch_players(client)
-    jornada_day, game_rows, jornada_status, jornada_warnings = resolve_jornada(client, day)
+    jornada_day, game_rows, jornada_status, jornada_warnings = resolve_jornada(
+        client,
+        day,
+        now_utc=now,
+    )
     warnings.extend(jornada_warnings)
 
     season_stats = fetch_season_stats(client, season)
@@ -1159,20 +959,9 @@ def generate(
                 previous_teams.add(str(item.get("away_team_id")))
                 previous_teams.add(str(item.get("home_team_id")))
 
-    odds: dict[str, dict[str, Any]] = {}
-    if game_rows and not offline:
-        odds = resolve_odds(
-            game_rows,
-            teams,
-            jornada_day,
-            warnings=warnings,
-            use_summary_fallback=use_summary_fallback,
-        )
-
     games_payload: list[dict[str, Any]] = []
     for game in game_rows:
         game_id = str(game.get("external_id") or "")
-        odds_for_game = odds.get(game_id) or {}
         games_payload.append(
             {
                 "game_id": game_id,
@@ -1183,16 +972,6 @@ def generate(
                 "home": game_side(teams.get(str(game.get("home_team_id"))), True),
                 "score": {"away": game.get("away_score"), "home": game.get("home_score")},
                 "context": {
-                    "spread": odds_for_game.get("spread"),
-                    "spread_team": odds_for_game.get("spread_team"),
-                    "home_spread": odds_for_game.get("home_spread"),
-                    "away_spread": odds_for_game.get("away_spread"),
-                    "total": odds_for_game.get("total"),
-                    "moneyline": {
-                        "away": odds_for_game.get("away_moneyline"),
-                        "home": odds_for_game.get("home_moneyline"),
-                    },
-                    "odds_source": odds_for_game.get("provider") or "no_disponible",
                     "back_to_back": {
                         "away": str(game.get("away_team_id")) in previous_teams,
                         "home": str(game.get("home_team_id")) in previous_teams,
@@ -1245,14 +1024,14 @@ def generate(
         "generated_by": GENERATED_BY,
         "date": jornada_day.isoformat(),
         "requested_date": day.isoformat(),
-        "timezone": "America/New_York",
+        "timezone": "America/Lima",
+        "nba_calendar_timezone": "America/New_York",
         "season": season,
         "status": status,
         "jornada_status": jornada_status,
         "source": {
             "supabase": "games, players, player_game_stats, player_season_stats, injury_snapshots, standings",
             "nba_api": "PlayerIndex" if nba_players else None,
-            "odds": "ESPN scoreboard/summary" if odds else None,
         },
         "games": games_payload,
         "injuries": injuries_section,
@@ -1327,11 +1106,10 @@ def validate_data(data: dict[str, Any], profiles: dict[str, dict[str, Any]] | No
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Genera public/datos.json y public/resumen.txt para Claude")
-    parser.add_argument("--date", help="Fecha de la jornada (YYYY-MM-DD). Por defecto hoy en hora del Este.")
+    parser.add_argument("--date", help="Fecha de la jornada (YYYY-MM-DD). Por defecto hoy en hora de Perú.")
     parser.add_argument("--season", help="Temporada (ej. 2026-27). Por defecto la actual.")
     parser.add_argument("--dry-run", action="store_true", help="No escribe archivos")
     parser.add_argument("--check-only", action="store_true", help="Solo comprueba conexión y fuentes")
-    parser.add_argument("--no-summary-odds", action="store_true", help="No usar summary de ESPN como fallback")
     parser.add_argument("--offline", action="store_true", help="No consultar nba_api ni ESPN")
     return parser.parse_args(argv)
 
@@ -1353,7 +1131,6 @@ def main(argv: list[str] | None = None) -> int:
             client,
             day,
             season_override=args.season,
-            use_summary_fallback=not args.no_summary_odds,
             offline=args.offline,
         )
         # El perfil vive solo en jugadores_perfil.json: se construye primero y

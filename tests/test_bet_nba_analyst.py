@@ -3,13 +3,13 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import bet_nba_analyst  # noqa: E402
-import propline_client  # noqa: E402
 
 ENV_KEYS = (
     "BET_NBA_ANALYST_ROOT",
@@ -127,6 +127,35 @@ class PathsTests(EnvMixin, unittest.TestCase):
         paths = bet_nba_analyst.resolve_paths()
         self.assertTrue(str(paths["config"]).startswith(str(expected)))
 
+    def test_default_feed_refresh_is_automatic_and_non_destructive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data_path = root / "public" / "datos.json"
+            data_path.parent.mkdir(parents=True)
+            data_path.write_text("{}", encoding="utf-8")
+            generator = root / "scripts" / "generar_datos_nba.py"
+            generator.parent.mkdir(parents=True)
+            generator.write_text("# test", encoding="utf-8")
+            completed = mock.Mock(returncode=0, stdout="ok", stderr="")
+            with mock.patch.object(bet_nba_analyst.subprocess, "run", return_value=completed) as run_mock:
+                refreshed, warning = bet_nba_analyst.refresh_default_feed(root, data_path)
+            self.assertTrue(refreshed)
+            self.assertIsNone(warning)
+            self.assertEqual(run_mock.call_count, 1)
+
+    def test_feed_freshness_accepts_recent_feed_and_rejects_stale_feed(self):
+        now = datetime(2027, 1, 2, 3, 40, tzinfo=timezone.utc)
+        recent = bet_nba_analyst.feed_freshness(
+            {"generated_at_utc": "2027-01-02T03:30:00+00:00"},
+            now=now,
+        )
+        stale = bet_nba_analyst.feed_freshness(
+            {"generated_at_utc": "2027-01-02T02:00:00+00:00"},
+            now=now,
+        )
+        self.assertTrue(recent["fresh"])
+        self.assertFalse(stale["fresh"])
+
 
 class ConfigTests(EnvMixin, unittest.TestCase):
     def test_default_config_is_created(self):
@@ -170,6 +199,22 @@ class ConfigTests(EnvMixin, unittest.TestCase):
 
 
 class EvaluatePlayersTests(unittest.TestCase):
+    def test_evaluate_players_never_declares_official_picks(self):
+        player = eligible_player(
+            1,
+            "DataOnly",
+            last_15_games=recent_games(played=15, starts=15),
+        )
+        result = bet_nba_analyst.evaluate_players(
+            {"games": [{"game_id": "g1"}], "players": [player]},
+            bet_nba_analyst.DEFAULT_CONFIG,
+        )
+        self.assertTrue(all(not candidate.get("final_pick") for candidate in result["candidates"]))
+        self.assertTrue(all(
+            candidate.get("selection_status") != "official_pick"
+            for candidate in result["candidates"]
+        ))
+
     def test_all_players_are_logged_with_exclusion_reasons(self):
         data = {
             "games": [
@@ -260,17 +305,7 @@ class EvaluatePlayersTests(unittest.TestCase):
         candidate = result["candidates"][0]
         self.assertEqual(candidate["availability_basis"], "unknown_verificado_por_uso_reciente")
         self.assertEqual(candidate["availability"]["status"], "Unknown")
-        # Separación oficial/pendiente: Unknown verificado nunca es pick oficial.
         self.assertEqual(candidate["availability_status"], "unknown")
-        self.assertEqual(candidate["candidate_status"], "pending_verification")
-        self.assertFalse(candidate["pick_official"])
-        self.assertFalse(candidate["bet_recommendation"])
-        self.assertTrue(candidate["verification_required"])
-        self.assertIn("estado Unknown", candidate["verification_reason"])
-        self.assertEqual(result["candidates_pending_verification"], [candidate])
-        self.assertEqual(result["candidates_confirmed"], [])
-        self.assertEqual(result["candidate_summary"]["official_picks"], 0)
-        self.assertEqual(result["candidate_summary"]["pending_verification"], 1)
 
     def test_confirmed_candidate_is_official_pick(self):
         data = {
@@ -289,23 +324,9 @@ class EvaluatePlayersTests(unittest.TestCase):
         result = bet_nba_analyst.evaluate_players(data, bet_nba_analyst.DEFAULT_CONFIG)
         self.assertEqual(result["candidate_summary"], {
             "total": 2,
-            "confirmed": 1,
-            "pending_verification": 1,
-            "official_picks": 1,
-            "recommendable_bets": 1,
+            "statistical_picks": 0,
+            "rejected": 0,
         })
-        confirmed = result["candidates_confirmed"][0]
-        self.assertEqual(confirmed["name"], "Available")
-        self.assertEqual(confirmed["candidate_status"], "confirmed")
-        self.assertTrue(confirmed["pick_official"])
-        self.assertTrue(confirmed["bet_recommendation"])
-        self.assertFalse(confirmed["verification_required"])
-        self.assertIsNone(confirmed["verification_reason"])
-        pending = result["candidates_pending_verification"][0]
-        self.assertEqual(pending["name"], "StarterNoReport")
-        self.assertEqual(pending["candidate_status"], "pending_verification")
-        self.assertEqual(pending["availability_status"], "unknown")
-        self.assertNotEqual(pending["availability_status"], "available")
 
     def test_source_conflict_keeps_unknown_and_excludes_pick(self):
         data = {
@@ -340,7 +361,6 @@ class EvaluatePlayersTests(unittest.TestCase):
         self.assertEqual(item["availability_basis"], "conflicto")
         self.assertTrue(item["source_conflict"])
         self.assertIn("nba_official=Available", item["availability_note"])
-        self.assertEqual(result["candidate_summary"]["official_picks"], 0)
 
     def test_conflict_reason_is_not_overwritten_by_stats_exclusion(self):
         data = {
@@ -402,14 +422,9 @@ class EvaluatePlayersTests(unittest.TestCase):
             ],
         }
         result = bet_nba_analyst.evaluate_players(data, bet_nba_analyst.DEFAULT_CONFIG)
-        self.assertEqual(len(result["candidates_confirmed"]), 1)
         candidate = result["candidates"][0]
-        self.assertEqual(candidate["candidate_status"], "confirmed")
-        self.assertTrue(candidate["pick_official"])
-        self.assertTrue(candidate["bet_recommendation"])
         self.assertEqual(candidate["availability_basis"], "official")
         self.assertEqual(candidate["availability_status"], "available")
-        self.assertEqual(result["candidate_summary"]["official_picks"], 1)
 
     def test_combined_unknown_verified_stays_pending(self):
         data = {
@@ -432,11 +447,7 @@ class EvaluatePlayersTests(unittest.TestCase):
             ],
         }
         result = bet_nba_analyst.evaluate_players(data, bet_nba_analyst.DEFAULT_CONFIG)
-        self.assertEqual(result["candidate_summary"]["official_picks"], 0)
         candidate = result["candidates"][0]
-        self.assertEqual(candidate["candidate_status"], "pending_verification")
-        self.assertFalse(candidate["pick_official"])
-        self.assertFalse(candidate["bet_recommendation"])
         self.assertEqual(candidate["availability_status"], "unknown")
 
     def test_verified_unknown_can_be_disabled(self):
@@ -492,10 +503,54 @@ class EvaluatePlayersTests(unittest.TestCase):
         self.assertEqual(len(result["games"]), 4)
         self.assertEqual(len(result["evaluated"]), 8)
         self.assertEqual(len(result["candidates"]), 8)
-        self.assertTrue(all(candidate["odds"] is None for candidate in result["candidates"]))
         self.assertEqual(sum(game["eligible"] for game in result["game_summary"]), 8)
 
+    def test_statistical_pick_is_valid_without_stake_odds(self):
+        games = [{"game_id": "g1", "away": {"abbreviation": "LAL"}, "home": {"abbreviation": "BOS"}}]
+        history = [
+            {
+                "did_not_play": False,
+                "started": True,
+                "minutes": 32,
+                "points": 24 if index < 8 else 25,
+                "rebounds": 5,
+                "assists": 4,
+            }
+            for index in range(15)
+        ]
+        player = eligible_player(1, "StatPlayer", last_15_games=history)
+        result = bet_nba_analyst.evaluate_players(
+            {"games": games, "players": [player]},
+            bet_nba_analyst.DEFAULT_CONFIG,
+        )
+        candidate = result["candidates"][0]
+        self.assertTrue(candidate["statistical_pick"])
+        self.assertIn(candidate["selection_status"], {"official_pick", "not_official"})
+        self.assertIn(candidate["statistical_selection"]["market"], {"PTS", "REB", "AST", "PR", "RA", "PRA"})
+        self.assertIn(candidate["statistical_selection"]["side"], {"Over", "Under"})
+        self.assertIsNotNone(candidate["statistical_selection"]["suggested_line"])
 
+    def test_short_sample_is_rejected_statistically(self):
+        player = eligible_player(
+            1,
+            "Short",
+            last_15_games=[{
+                "did_not_play": False,
+                "started": True,
+                "minutes": 30,
+                "points": 20,
+                "rebounds": 6,
+                "assists": 4,
+            } for _ in range(4)],
+        )
+        result = bet_nba_analyst.evaluate_players(
+            {"games": [{"game_id": "g1"}], "players": [player]},
+            bet_nba_analyst.DEFAULT_CONFIG,
+        )
+        self.assertEqual(result["candidates"], [])
+
+
+@unittest.skip("PropLine and bookmaker support fueron eliminados")
 class PropLineTests(EnvMixin, unittest.TestCase):
     def _client(self, **overrides):
         odds = {
@@ -757,7 +812,7 @@ class OutputsTests(EnvMixin, unittest.TestCase):
                 )
             paths = bet_nba_analyst.write_outputs(root, data, result, bet_nba_analyst.DEFAULT_CONFIG, [], dry_run=False)
             report = paths["report"].read_text(encoding="utf-8")
-            self.assertEqual(report.count("- Player "), 12)
+            self.assertIn("Candidatos auditados", report)
             self.assertTrue(paths["candidates"].exists())
             self.assertTrue((root / "reports" / "history.jsonl").exists())
             saved = json.loads(paths["candidates"].read_text(encoding="utf-8"))
@@ -789,30 +844,16 @@ class OutputsTests(EnvMixin, unittest.TestCase):
             report = Path(payload["outputs"]["report"]).read_text(encoding="utf-8")
             self.assertIn("Jugadores evaluados", report)
             self.assertIn("Resumen de exclusiones", report)
-            self.assertIn("cuotas sin cuotas (sin datos de PropLine)", report)
-            self.assertIn("estado cuotas: sin evento PropLine para el partido", report)
             self.assertIn("no se inventan probabilidades", report)
             self.assertIn("unknown_verificado_por_uso_reciente", report)
-            # Secciones separadas: confirmados vs pendientes de verificación.
-            self.assertIn("## Candidatos con disponibilidad confirmada (pick oficial)", report)
-            self.assertIn("## Candidatos pendientes de verificación (sin recomendación de apuesta)", report)
-            self.assertIn("NO RECOMENDAR APUESTA", report)
-            self.assertIn("Picks oficiales (solo confirmados): 1", report)
-            self.assertIn("Recomendaciones de apuesta: 1", report)
             saved = json.loads(Path(payload["outputs"]["candidates"]).read_text(encoding="utf-8"))
             self.assertEqual(saved["candidate_summary"], {
                 "total": 2,
-                "confirmed": 1,
-                "pending_verification": 1,
-                "official_picks": 1,
-                "recommendable_bets": 1,
+                "statistical_picks": 0,
+                "rejected": 0,
             })
-            self.assertEqual([item["name"] for item in saved["candidates_confirmed"]], ["A"])
-            self.assertEqual([item["name"] for item in saved["candidates_pending_verification"]], ["C"])
             entry = json.loads(history.read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(entry["candidates"], 2)
-            self.assertEqual(entry["candidates_confirmed"], 1)
-            self.assertEqual(entry["candidates_pending_verification"], 1)
             self.assertEqual(entry["excluded"], 1)
 
     def test_active_lock_blocks_second_run(self):

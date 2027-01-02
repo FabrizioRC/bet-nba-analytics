@@ -8,7 +8,6 @@
     "AST",
     "PRA",
     "PR",
-    "PA",
     "RA"
   ],
   "exclude_statuses": [
@@ -29,9 +28,5 @@
   "min_games_last_10": 8,
   "min_starter_rate_last_10": 0.6,
   "require_season_stats": true,
-  "require_recent_stats": true,
-  "prop_line": {
-    "enabled": true,
-    "timeout_seconds": 30
-  }
+  "require_recent_stats": true
 }

@@ -29,15 +29,12 @@ export function BetLabDashboard({ data }: { data: TrendData }) {
   const [playerId, setPlayerId] = useState(data.players[0]?.id ?? "");
   const [market, setMarket] = useState<MarketKey>("PTS");
   const [lineText, setLineText] = useState("");
-  const [oddsText, setOddsText] = useState("");
   const [recentCount, setRecentCount] = useState<RecentCount>(5);
 
   const player =
     data.players.find((item) => item.id === playerId) ?? null;
   const line = lineText.trim() === "" ? null : Number(lineText);
-  const odds = oddsText.trim() === "" ? null : Number(oddsText);
   const lineValid = line !== null && Number.isFinite(line);
-  const oddsValid = odds !== null && Number.isFinite(odds) && odds > 1;
   const hitRate = useMemo(
     () =>
       player && lineValid && line !== null
@@ -48,7 +45,6 @@ export function BetLabDashboard({ data }: { data: TrendData }) {
         : null,
     [player, lineValid, line, market, recentCount],
   );
-  const balanceProbability = oddsValid && odds !== null ? 1 / odds : null;
   const recentAverageValue =
     player ? recentAverage(player, market, recentCount) : null;
   const seasonAverageValue =
@@ -100,7 +96,7 @@ export function BetLabDashboard({ data }: { data: TrendData }) {
         </p>
       </section>
 
-      <section className="grid gap-3 rounded-2xl border border-white/10 bg-[#101521] p-5 md:grid-cols-2 xl:grid-cols-5">
+      <section className="grid gap-3 rounded-2xl border border-white/10 bg-[#101521] p-5 md:grid-cols-2 xl:grid-cols-4">
         <label className="text-xs text-gray-400">
           Jugador
           <select
@@ -137,17 +133,6 @@ export function BetLabDashboard({ data }: { data: TrendData }) {
             value={lineText}
             onChange={(event) => setLineText(event.target.value)}
             placeholder="Ej. 20.5"
-            className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
-          />
-        </label>
-        <label className="text-xs text-gray-400">
-          Cuota decimal
-          <input
-            type="number"
-            step="0.01"
-            value={oddsText}
-            onChange={(event) => setOddsText(event.target.value)}
-            placeholder="Ej. 1.90"
             className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
           />
         </label>
@@ -220,18 +205,8 @@ export function BetLabDashboard({ data }: { data: TrendData }) {
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#101521] p-6">
-            <h3 className="text-lg font-bold">Cuota y riesgos</h3>
+            <h3 className="text-lg font-bold">Riesgos</h3>
             <div className="mt-4 space-y-3">
-              <div className="rounded-xl bg-[#0b0f18] p-4">
-                <p className="text-xs text-gray-500">
-                  Probabilidad de equilibrio
-                </p>
-                <p className="mt-2 text-xl font-black">
-                  {balanceProbability === null
-                    ? "—"
-                    : `${(balanceProbability * 100).toFixed(1)}%`}
-                </p>
-              </div>
               <div className="rounded-xl bg-[#0b0f18] p-4">
                 <p className="text-xs text-gray-500">
                   Probabilidad estimada futura

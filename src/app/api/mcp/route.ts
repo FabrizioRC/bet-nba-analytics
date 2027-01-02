@@ -5,6 +5,12 @@ import { createClient } from "@supabase/supabase-js";
 import { isCountingGame } from "@/lib/trends-pure";
 import { assessGameFreshness, LIVE_STALE_AFTER_MINUTES, presentGameDates } from "@/lib/game-freshness";
 import { buildCombinedInjuryViews, type InjuryRawRow } from "@/lib/injury-availability";
+import {
+  buildLineMetadata,
+  buildPaginationOmitted,
+  buildWindowSummary,
+  type PlayerWindowRow,
+} from "@/lib/mcp-jornada";
 
 const MCP_TOKEN = process.env.MCP_TOKEN;
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -61,6 +67,26 @@ function textResult(value: unknown): { content: TextContent[] } {
 
 function errorResult(message: string): { content: TextContent[]; isError: boolean } {
   return { content: [{ type: "text", text: message }], isError: true };
+}
+
+function currentSeason(date = new Date()): string {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  return month >= 10
+    ? `${year}-${String(year + 1).slice(-2)}`
+    : `${year - 1}-${String(year).slice(-2)}`;
+}
+
+function peruDate(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Lima",
+  }).format(date);
+}
+
+function addDays(date: string, offset: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1, day + offset));
+  return next.toISOString().slice(0, 10);
 }
 
 type PlayerRow = {
@@ -716,6 +742,862 @@ async function handleMcpRequest(request: Request): Promise<Response> {
     }
   );
 
+  // --- get_jornada_full ---
+  server.registerTool(
+    "get_jornada_full",
+    {
+      description:
+        "Devuelve una jornada NBA completa con partidos, jugadores asociados, estadísticas recientes, lesiones y metadatos de integridad. No devuelve líneas reales ni realiza selección.",
+      inputSchema: z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Fecha NBA opcional; por defecto usa la fecha actual de Perú"),
+        limit: z.number().int().min(1).max(1000).optional().default(1000).describe("Máximo de partidos por página"),
+        offset: z.number().int().min(0).optional().default(0).describe("Desplazamiento de paginación"),
+      }),
+    },
+    async ({ date, limit, offset }) => {
+      const now = new Date();
+      const requestedDate = date ?? peruDate(now);
+      const season = currentSeason(now);
+      const errors: string[] = [];
+      const omitted: string[] = [];
+
+      let targetDate = requestedDate;
+      let jornadaStatus = "hoy";
+      let jornadaGames: Array<Record<string, unknown>> = [];
+
+      for (let dayOffset = 0; dayOffset < 15; dayOffset += 1) {
+        const candidateDate = addDays(requestedDate, dayOffset);
+        const { data, error } = await supabase
+          .from("games")
+          .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id, away_score, home_score, updated_at, source_updated_at")
+          .eq("season", season)
+          .eq("game_date", candidateDate)
+          .order("start_time_utc", { ascending: true });
+        if (error) {
+          errors.push(`games:${candidateDate}:${error.message}`);
+          continue;
+        }
+        const regularGames = ((data ?? []) as Array<Record<string, unknown>>)
+          .filter((game) => isCountingGame(String(game.external_id ?? "")));
+        if (!regularGames.length) continue;
+
+        if (dayOffset === 0) {
+          const pending = regularGames.filter((game) => {
+            const status = String(game.status ?? "").toLowerCase();
+            if (status === "in_progress" || status === "finished" || status === "cancelled" || status === "postponed") return false;
+            const start = typeof game.start_time_utc === "string" ? new Date(game.start_time_utc) : null;
+            return !start || start.getTime() > now.getTime();
+          });
+          if (pending.length) {
+            targetDate = candidateDate;
+            jornadaGames = pending;
+            jornadaStatus = "hoy";
+            break;
+          }
+        } else {
+          const pending = regularGames.filter((game) => {
+            const status = String(game.status ?? "").toLowerCase();
+            if (status === "in_progress" || status === "finished" || status === "cancelled" || status === "postponed") return false;
+            const start = typeof game.start_time_utc === "string" ? new Date(game.start_time_utc) : null;
+            return !start || start.getTime() > now.getTime();
+          });
+          if (pending.length) {
+            targetDate = candidateDate;
+            jornadaGames = pending;
+            jornadaStatus = "siguiente";
+            break;
+          }
+        }
+      }
+
+      const allGameCount = jornadaGames.length;
+      const paginatedGames = jornadaGames.slice(offset, offset + limit);
+      const teamIds = new Set<string>();
+      for (const game of paginatedGames) {
+        if (typeof game.away_team_id === "string") teamIds.add(game.away_team_id);
+        if (typeof game.home_team_id === "string") teamIds.add(game.home_team_id);
+      }
+
+      let teamsMap = new Map<string, { abbreviation: string; name: string }>();
+      if (teamIds.size) {
+        const { data, error } = await supabase
+          .from("teams")
+          .select("id, name, abbreviation")
+          .in("id", Array.from(teamIds));
+        if (error) errors.push(`teams:${error.message}`);
+        else {
+          teamsMap = new Map(
+            ((data ?? []) as Array<{ id: string; name: string; abbreviation: string }>)
+              .map((team) => [team.id, { abbreviation: team.abbreviation, name: team.name }]),
+          );
+        }
+      }
+
+      const teamIdArray = Array.from(teamIds);
+      let players: Array<Record<string, unknown>> = [];
+      if (teamIdArray.length) {
+        const { data, error } = await supabase
+          .from("players")
+          .select("id, external_id, full_name, position, team_id, is_active")
+          .in("team_id", teamIdArray)
+          .eq("is_active", true)
+          .order("full_name", { ascending: true });
+        if (error) errors.push(`players:${error.message}`);
+        else players = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const playerIds = players
+        .map((player) => String(player.id))
+        .filter((id) => id && id !== "undefined");
+      let statRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const { data, error } = await supabase
+          .from("player_game_stats")
+          .select("game_id, player_id, team_id, started, did_not_play, minutes, points, rebounds, assists")
+          .in("player_id", playerIds)
+          .eq("season", season)
+          .order("game_id", { ascending: false });
+        if (error) errors.push(`player_game_stats:${error.message}`);
+        else statRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const gameIds = new Set(statRows.map((row) => String(row.game_id)));
+      let historyGamesMap = new Map<string, Record<string, unknown>>();
+      if (gameIds.size) {
+        const { data, error } = await supabase
+          .from("games")
+          .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id")
+          .in("id", Array.from(gameIds));
+        if (error) errors.push(`history_games:${error.message}`);
+        else {
+          historyGamesMap = new Map(
+            ((data ?? []) as Array<Record<string, unknown>>)
+              .map((game) => [String(game.id), game]),
+          );
+        }
+      }
+
+      let injuryRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
+        const { data, error } = await supabase
+          .from("injury_snapshots")
+          .select("player_id, team_id, snapshot_at, status, designation, reason, source, source_url, raw_payload")
+          .in("player_id", playerIds)
+          .gte("snapshot_at", cutoff)
+          .order("snapshot_at", { ascending: false });
+        if (error) errors.push(`injury_snapshots:${error.message}`);
+        else injuryRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const statsByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of statRows) {
+        const playerId = String(row.player_id);
+        const existing = statsByPlayer.get(playerId) ?? [];
+        existing.push(row);
+        statsByPlayer.set(playerId, existing);
+      }
+
+      const injuryByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of injuryRows) {
+        const playerId = String(row.player_id);
+        const existing = injuryByPlayer.get(playerId) ?? [];
+        existing.push(row);
+        injuryByPlayer.set(playerId, existing);
+      }
+
+      const gamePlayers = paginatedGames.map((game) => {
+        const awayTeam = teamsMap.get(String(game.away_team_id));
+        const homeTeam = teamsMap.get(String(game.home_team_id));
+        const teamIdsForGame = new Set([
+          String(game.away_team_id),
+          String(game.home_team_id),
+        ]);
+        const associated = players.filter((player) =>
+          teamIdsForGame.has(String(player.team_id)),
+        );
+        const playerViews = associated.map((player) => {
+          const playerId = String(player.id);
+          const rows = (statsByPlayer.get(playerId) ?? []).slice();
+          rows.sort((left, right) => {
+            const leftGame = historyGamesMap.get(String(left.game_id));
+            const rightGame = historyGamesMap.get(String(right.game_id));
+            const leftStart = String(leftGame?.start_time_utc ?? leftGame?.game_date ?? "");
+            const rightStart = String(rightGame?.start_time_utc ?? rightGame?.game_date ?? "");
+            return rightStart.localeCompare(leftStart);
+          });
+          const played = rows.filter(
+            (row) => !row.did_not_play && row.minutes !== null,
+          );
+          const recent = played.slice(0, 15);
+          const injuries = injuryByPlayer.get(playerId) ?? [];
+          const latest = injuries[0] as Record<string, unknown> | undefined;
+          const availabilityStatus =
+            typeof latest?.designation === "string"
+              ? latest.designation
+              : typeof latest?.status === "string"
+                ? latest.status
+                : "Unknown";
+          const availability =
+            latest
+              ? {
+                  status: availabilityStatus,
+                  source: latest.source ?? null,
+                  snapshot_at: latest.snapshot_at ?? null,
+                  reported: true,
+                }
+              : {
+                  status: "Unknown",
+                  source: null,
+                  snapshot_at: null,
+                  reported: false,
+                };
+          const recentWindow = recent.map((row) => {
+            const point = typeof row.points === "number" ? row.points : null;
+            const rebound = typeof row.rebounds === "number" ? row.rebounds : null;
+            const assist = typeof row.assists === "number" ? row.assists : null;
+            return {
+              minutes: typeof row.minutes === "number" ? row.minutes : null,
+              started: Boolean(row.started),
+              did_not_play: Boolean(row.did_not_play),
+              PTS: point,
+              REB: rebound,
+              AST: assist,
+              PR: point !== null && rebound !== null ? point + rebound : null,
+              RA: rebound !== null && assist !== null ? rebound + assist : null,
+              PRA: point !== null && rebound !== null && assist !== null ? point + rebound + assist : null,
+            };
+          });
+          const sufficient = recent.length >= 5;
+          return {
+            player_id: player.external_id,
+            name: player.full_name,
+            position: player.position,
+            team: teamsMap.get(String(player.team_id))?.abbreviation ?? null,
+            active: Boolean(player.is_active),
+            availability,
+            restrictions:
+              injuries.length
+                ? "No se infiere por defecto; consultar evidencia de lesión y minutos."
+                : "No existe evidencia verificada de restricción de minutos.",
+            statistics: {
+              sufficient_history: sufficient,
+              ...buildWindowSummary(
+                recentWindow.map((row) => ({
+                  game_id: null,
+                  date: null,
+                  start_time_utc: null,
+                  opponent: null,
+                  home: null,
+                  started: row.started,
+                  did_not_play: row.did_not_play,
+                  minutes: row.minutes,
+                  points: row.PTS,
+                  rebounds: row.REB,
+                  assists: row.AST,
+                  PTS: row.PTS,
+                  REB: row.REB,
+                  AST: row.AST,
+                  PR: row.PR,
+                  RA: row.RA,
+                  PRA: row.PRA,
+                })),
+              ),
+            },
+            lines: buildLineMetadata(),
+          };
+        });
+        return {
+          game_id: game.external_id,
+          date: game.game_date,
+          start_time_utc: game.start_time_utc,
+          status: game.status,
+          away: {
+            abbreviation: awayTeam?.abbreviation ?? null,
+            name: awayTeam?.name ?? null,
+            score: game.away_score,
+          },
+          home: {
+            abbreviation: homeTeam?.abbreviation ?? null,
+            name: homeTeam?.name ?? null,
+            score: game.home_score,
+          },
+          updated_at: game.updated_at ?? null,
+          source_updated_at: game.source_updated_at ?? null,
+          players: playerViews,
+        };
+      });
+
+      const returnedPlayers = gamePlayers.reduce(
+        (total, game) => total + game.players.length,
+        0,
+      );
+      const sufficientPlayers = gamePlayers.reduce(
+        (total, game) =>
+          total +
+          game.players.filter(
+            (player) =>
+              (player.statistics as { sufficient_history: boolean }).sufficient_history,
+          ).length,
+        0,
+      );
+      omitted.push(
+        ...buildPaginationOmitted(allGameCount, offset, paginatedGames.length),
+      );
+
+      return textResult({
+        date: targetDate,
+        requested_date: requestedDate,
+        timezone: "America/Lima",
+        jornada_status: jornadaStatus,
+        updated_at: now.toISOString(),
+        season,
+        integrity: {
+          expected_games: allGameCount,
+          returned_games: paginatedGames.length,
+          players_found: returnedPlayers,
+          players_with_sufficient_history: sufficientPlayers,
+          omitted,
+          errors,
+          pagination: {
+            limit,
+            offset,
+            has_more: offset + paginatedGames.length < allGameCount,
+          },
+          complete: errors.length === 0 && offset + paginatedGames.length >= allGameCount,
+        },
+        line_policy: {
+          real_market_line: null,
+          source: null,
+          analysis_line: "Clau debe definirla separadamente",
+          statistical_projection: "Clau debe definirla separadamente",
+          rule:
+            "No presentar línea de análisis o proyección como línea real disponible",
+        },
+        games: gamePlayers,
+      });
+    }
+  );
+
+  // --- get_players_by_game ---
+  server.registerTool(
+    "get_players_by_game",
+    {
+      description:
+        "Devuelve todos los jugadores asociados a un partido, con disponibilidad y ventana estadística básica.",
+      inputSchema: z.object({
+        game_id: z.string().min(3).describe("ID externo del partido"),
+        limit: z.number().int().min(1).max(100).optional().default(100),
+        offset: z.number().int().min(0).optional().default(0),
+      }),
+    },
+    async ({ game_id, limit, offset }) => {
+      const now = new Date();
+      const { data: gameData, error: gameError } = await supabase
+        .from("games")
+        .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id")
+        .eq("external_id", game_id)
+        .maybeSingle();
+      if (gameError) return errorResult(gameError.message);
+      if (!gameData) return errorResult("Partido no encontrado");
+      const game = gameData as Record<string, unknown>;
+      const teamIds = [String(game.away_team_id), String(game.home_team_id)];
+
+      const { data: teamsData, error: teamsError } = await supabase
+        .from("teams")
+        .select("id, name, abbreviation")
+        .in("id", teamIds);
+      if (teamsError) return errorResult(teamsError.message);
+      const teamsMap = new Map(
+        ((teamsData ?? []) as Array<{ id: string; name: string; abbreviation: string }>)
+          .map((team) => [team.id, team]),
+      );
+
+      const { count, error: rosterError } = await supabase
+        .from("players")
+        .select("id", { count: "exact", head: true })
+        .in("team_id", teamIds)
+        .eq("is_active", true);
+      if (rosterError) return errorResult(rosterError.message);
+
+      const { data: rosterData, error: rosterPageError } = await supabase
+        .from("players")
+        .select("id, external_id, full_name, position, team_id, is_active")
+        .in("team_id", teamIds)
+        .eq("is_active", true)
+        .order("full_name", { ascending: true })
+        .range(offset, offset + limit - 1);
+      if (rosterPageError) return errorResult(rosterPageError.message);
+      const roster = (rosterData ?? []) as Array<Record<string, unknown>>;
+      const playerIds = roster.map((player) => String(player.id));
+
+      let statRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const { data, error } = await supabase
+          .from("player_game_stats")
+          .select("game_id, player_id, team_id, started, did_not_play, minutes, points, rebounds, assists")
+          .in("player_id", playerIds)
+          .order("game_id", { ascending: false });
+        if (error) return errorResult(error.message);
+        statRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const gameIds = Array.from(new Set(statRows.map((row) => String(row.game_id))));
+      let historyMap = new Map<string, Record<string, unknown>>();
+      if (gameIds.length) {
+        const { data, error } = await supabase
+          .from("games")
+          .select("id, external_id, game_date, start_time_utc")
+          .in("id", gameIds);
+        if (error) return errorResult(error.message);
+        historyMap = new Map(
+          ((data ?? []) as Array<Record<string, unknown>>)
+            .map((history) => [String(history.id), history]),
+        );
+      }
+
+      let injuryRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
+        const { data, error } = await supabase
+          .from("injury_snapshots")
+          .select("player_id, snapshot_at, status, designation, reason, source")
+          .in("player_id", playerIds)
+          .gte("snapshot_at", cutoff)
+          .order("snapshot_at", { ascending: false });
+        if (error) return errorResult(error.message);
+        injuryRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const statsByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of statRows) {
+        const id = String(row.player_id);
+        statsByPlayer.set(id, [...(statsByPlayer.get(id) ?? []), row]);
+      }
+      const injuriesByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of injuryRows) {
+        const id = String(row.player_id);
+        injuriesByPlayer.set(id, [...(injuriesByPlayer.get(id) ?? []), row]);
+      }
+
+      const players = roster.map((player) => {
+        const id = String(player.id);
+        const rows = (statsByPlayer.get(id) ?? []).slice();
+        rows.sort((left, right) => {
+          const leftGame = historyMap.get(String(left.game_id));
+          const rightGame = historyMap.get(String(right.game_id));
+          return String(rightGame?.start_time_utc ?? rightGame?.game_date ?? "")
+            .localeCompare(String(leftGame?.start_time_utc ?? leftGame?.game_date ?? ""));
+        });
+        const played = rows.filter((row) => !row.did_not_play && row.minutes !== null).slice(0, 15);
+        const injuries = injuriesByPlayer.get(id) ?? [];
+        const latest = injuries[0];
+        return {
+          player_id: player.external_id,
+          name: player.full_name,
+          position: player.position,
+          team: teamsMap.get(String(player.team_id))?.abbreviation ?? null,
+          active: Boolean(player.is_active),
+          availability: {
+            status:
+              (typeof latest?.designation === "string" && latest.designation) ||
+              (typeof latest?.status === "string" && latest.status) ||
+              "Unknown",
+            source: latest?.source ?? null,
+            snapshot_at: latest?.snapshot_at ?? null,
+            reported: Boolean(latest),
+          },
+          history: {
+            played_games: played.length,
+            sufficient_history: played.length >= 5,
+            dnp_records: rows.filter((row) => Boolean(row.did_not_play)).length,
+            starts: played.filter((row) => Boolean(row.started)).length,
+          },
+          lines: buildLineMetadata(),
+        };
+      });
+
+      return textResult({
+        game_id,
+        date: game.game_date,
+        start_time_utc: game.start_time_utc,
+        updated_at: now.toISOString(),
+        integrity: {
+          players_found: players.length,
+          omitted: count !== null && offset + players.length < count
+            ? [`jugadores: se omitieron ${count - offset - players.length} registros por paginación`]
+            : [],
+          pagination: {
+            limit,
+            offset,
+            has_more: count !== null ? offset + players.length < count : false,
+          },
+        },
+        players,
+      });
+    }
+  );
+
+  // --- get_team_roster ---
+  server.registerTool(
+    "get_team_roster",
+    {
+      description:
+        "Devuelve el roster activo de un equipo, disponibilidad y resumen reciente sin inventar estados.",
+      inputSchema: z.object({
+        team_abbreviation: z.string().min(2).max(4),
+        limit: z.number().int().min(1).max(100).optional().default(100),
+        offset: z.number().int().min(0).optional().default(0),
+      }),
+    },
+    async ({ team_abbreviation, limit, offset }) => {
+      const now = new Date();
+      const { data: teamData, error: teamError } = await supabase
+        .from("teams")
+        .select("id, name, abbreviation")
+        .eq("abbreviation", team_abbreviation.toUpperCase())
+        .maybeSingle();
+      if (teamError) return errorResult(teamError.message);
+      if (!teamData) return errorResult("Equipo no encontrado");
+      const team = teamData as { id: string; name: string; abbreviation: string };
+
+      const { count, error: countError } = await supabase
+        .from("players")
+        .select("id", { count: "exact", head: true })
+        .eq("team_id", team.id)
+        .eq("is_active", true);
+      if (countError) return errorResult(countError.message);
+
+      const { data: rosterData, error: rosterError } = await supabase
+        .from("players")
+        .select("id, external_id, full_name, position, is_active")
+        .eq("team_id", team.id)
+        .eq("is_active", true)
+        .order("full_name", { ascending: true })
+        .range(offset, offset + limit - 1);
+      if (rosterError) return errorResult(rosterError.message);
+      const roster = (rosterData ?? []) as Array<Record<string, unknown>>;
+      const playerIds = roster.map((player) => String(player.id));
+
+      let statRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const { data, error } = await supabase
+          .from("player_game_stats")
+          .select("player_id, started, did_not_play, minutes, points, rebounds, assists")
+          .in("player_id", playerIds);
+        if (error) return errorResult(error.message);
+        statRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+      let injuryRows: Array<Record<string, unknown>> = [];
+      if (playerIds.length) {
+        const cutoff = new Date(now.getTime() - 96 * 3600 * 1000).toISOString();
+        const { data, error } = await supabase
+          .from("injury_snapshots")
+          .select("player_id, snapshot_at, status, designation, reason, source")
+          .in("player_id", playerIds)
+          .gte("snapshot_at", cutoff)
+          .order("snapshot_at", { ascending: false });
+        if (error) return errorResult(error.message);
+        injuryRows = (data ?? []) as Array<Record<string, unknown>>;
+      }
+
+      const statsByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of statRows) {
+        const id = String(row.player_id);
+        statsByPlayer.set(id, [...(statsByPlayer.get(id) ?? []), row]);
+      }
+      const injuryByPlayer = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of injuryRows) {
+        const id = String(row.player_id);
+        injuryByPlayer.set(id, [...(injuryByPlayer.get(id) ?? []), row]);
+      }
+
+      const players = roster.map((player) => {
+        const id = String(player.id);
+        const played = (statsByPlayer.get(id) ?? [])
+          .filter((row) => !row.did_not_play && row.minutes !== null)
+          .slice(0, 15);
+        const injuries = injuryByPlayer.get(id) ?? [];
+        const latest = injuries[0];
+        return {
+          player_id: player.external_id,
+          name: player.full_name,
+          position: player.position,
+          active: Boolean(player.is_active),
+          availability: {
+            status:
+              (typeof latest?.designation === "string" && latest.designation) ||
+              (typeof latest?.status === "string" && latest.status) ||
+              "Unknown",
+            source: latest?.source ?? null,
+            snapshot_at: latest?.snapshot_at ?? null,
+            reported: Boolean(latest),
+          },
+          recent_role: {
+            played_games: played.length,
+            starts: played.filter((row) => Boolean(row.started)).length,
+            minutes_recent: played
+              .slice(0, 5)
+              .map((row) => row.minutes)
+              .filter((value): value is number => typeof value === "number"),
+          },
+          sufficient_history: played.length >= 5,
+          lines: buildLineMetadata(),
+        };
+      });
+
+      return textResult({
+        team,
+        updated_at: now.toISOString(),
+        integrity: {
+          players_found: players.length,
+          omitted: count !== null && offset + players.length < count
+            ? [`jugadores: se omitieron ${count - offset - players.length} registros por paginación`]
+            : [],
+          pagination: {
+            limit,
+            offset,
+            has_more: count !== null ? offset + players.length < count : false,
+          },
+        },
+        players,
+      });
+    }
+  );
+
+  // --- get_player_window ---
+  server.registerTool(
+    "get_player_window",
+    {
+      description:
+        "Devuelve el partido a partido real de un jugador para L5, L10 y L15, sin probabilidades ni líneas de mercado.",
+      inputSchema: z.object({
+        external_id: z.string(),
+        limit: z.number().int().min(1).max(50).optional().default(15),
+        offset: z.number().int().min(0).optional().default(0),
+      }),
+    },
+    async ({ external_id, limit, offset }) => {
+      const now = new Date();
+      const { data: playerData, error: playerError } = await supabase
+        .from("players")
+        .select("id, external_id, full_name, position, team_id")
+        .eq("external_id", external_id)
+        .maybeSingle();
+      if (playerError) return errorResult(playerError.message);
+      if (!playerData) return errorResult("Jugador no encontrado");
+      const player = playerData as Record<string, unknown>;
+
+      const { data: statData, error: statError } = await supabase
+        .from("player_game_stats")
+        .select("game_id, team_id, started, did_not_play, minutes, points, rebounds, assists")
+        .eq("player_id", String(player.id))
+        .order("game_id", { ascending: false })
+        .range(offset, offset + limit - 1);
+      if (statError) return errorResult(statError.message);
+      const statRows = (statData ?? []) as Array<Record<string, unknown>>;
+      const gameIds = statRows.map((row) => String(row.game_id));
+      let gamesMap = new Map<string, Record<string, unknown>>();
+      let teamsMap = new Map<string, { abbreviation: string }>();
+      if (gameIds.length) {
+        const { data: games, error: gamesError } = await supabase
+          .from("games")
+          .select("id, external_id, game_date, start_time_utc, away_team_id, home_team_id")
+          .in("id", gameIds);
+        if (gamesError) return errorResult(gamesError.message);
+        const gameRows = (games ?? []) as Array<Record<string, unknown>>;
+        gamesMap = new Map(gameRows.map((game) => [String(game.id), game]));
+        const teamIds = Array.from(new Set(gameRows.flatMap((game) => [
+          String(game.away_team_id),
+          String(game.home_team_id),
+        ])));
+        if (teamIds.length) {
+          const { data: teams, error: teamsError } = await supabase
+            .from("teams")
+            .select("id, abbreviation")
+            .in("id", teamIds);
+          if (teamsError) return errorResult(teamsError.message);
+          teamsMap = new Map(
+            ((teams ?? []) as Array<{ id: string; abbreviation: string }>)
+              .map((team) => [team.id, { abbreviation: team.abbreviation }]),
+          );
+        }
+      }
+
+      const rows: PlayerWindowRow[] = statRows.map((row) => {
+        const game = gamesMap.get(String(row.game_id));
+        const point = typeof row.points === "number" ? row.points : null;
+        const rebound = typeof row.rebounds === "number" ? row.rebounds : null;
+        const assist = typeof row.assists === "number" ? row.assists : null;
+        const isHome =
+          game && String(row.team_id) === String(game.home_team_id);
+        const opponentId =
+          isHome === true
+            ? String(game?.away_team_id)
+            : isHome === false
+              ? String(game?.home_team_id)
+              : null;
+        return {
+          game_id: typeof game?.external_id === "string" ? game.external_id : null,
+          date: typeof game?.game_date === "string" ? game.game_date : null,
+          start_time_utc:
+            typeof game?.start_time_utc === "string" ? game.start_time_utc : null,
+          opponent: opponentId ? teamsMap.get(opponentId)?.abbreviation ?? null : null,
+          home: typeof isHome === "boolean" ? isHome : null,
+          started: Boolean(row.started),
+          did_not_play: Boolean(row.did_not_play),
+          minutes: typeof row.minutes === "number" ? row.minutes : null,
+          points: point,
+          rebounds: rebound,
+          assists: assist,
+          PTS: point,
+          REB: rebound,
+          AST: assist,
+          PR: point !== null && rebound !== null ? point + rebound : null,
+          RA: rebound !== null && assist !== null ? rebound + assist : null,
+          PRA: point !== null && rebound !== null && assist !== null
+            ? point + rebound + assist
+            : null,
+        };
+      });
+
+      rows.sort((left, right) =>
+        String(right.start_time_utc ?? right.date ?? "")
+          .localeCompare(String(left.start_time_utc ?? left.date ?? "")),
+      );
+
+      return textResult({
+        player: {
+          player_id: player.external_id,
+          name: player.full_name,
+          position: player.position,
+        },
+        updated_at: now.toISOString(),
+        window: rows,
+        summary: buildWindowSummary(rows),
+        lines: buildLineMetadata(),
+        integrity: {
+          records_returned: rows.length,
+          pagination: { limit, offset, has_more: rows.length === limit },
+          omitted: rows.length === 0 ? ["sin registros históricos disponibles"] : [],
+          missing: rows.filter((row) => row.did_not_play).length
+            ? ["se conservan DNP como partidos sin participación"]
+            : [],
+        },
+      });
+    }
+  );
+
+  // --- get_matchup_context ---
+  server.registerTool(
+    "get_matchup_context",
+    {
+      description:
+        "Devuelve contexto verificable del partido: equipos, localía, hora, back-to-back y datos ausentes.",
+      inputSchema: z.object({
+        game_id: z.string().min(3),
+      }),
+    },
+    async ({ game_id }) => {
+      const now = new Date();
+      const { data: gameData, error: gameError } = await supabase
+        .from("games")
+        .select("id, external_id, game_date, start_time_utc, status, away_team_id, home_team_id")
+        .eq("external_id", game_id)
+        .maybeSingle();
+      if (gameError) return errorResult(gameError.message);
+      if (!gameData) return errorResult("Partido no encontrado");
+      const game = gameData as Record<string, unknown>;
+      const teamIds = [String(game.away_team_id), String(game.home_team_id)];
+      const { data: teamsData, error: teamsError } = await supabase
+        .from("teams")
+        .select("id, name, abbreviation")
+        .in("id", teamIds);
+      if (teamsError) return errorResult(teamsError.message);
+      const teamsMap = new Map(
+        ((teamsData ?? []) as Array<{ id: string; name: string; abbreviation: string }>)
+          .map((team) => [team.id, team]),
+      );
+
+      let previousAway = false;
+      let previousHome = false;
+      if (typeof game.start_time_utc === "string") {
+        const currentStart = new Date(game.start_time_utc).getTime();
+        for (const teamId of teamIds) {
+          const { data: previousGames, error: previousError } = await supabase
+            .from("games")
+            .select("start_time_utc,status,away_team_id,home_team_id")
+            .or(`away_team_id.eq.${teamId},home_team_id.eq.${teamId}`)
+            .eq("status", "finished")
+            .lt("start_time_utc", game.start_time_utc)
+            .order("start_time_utc", { ascending: false })
+            .limit(1);
+          if (previousError) continue;
+          const previous = ((previousGames ?? [])[0] ?? null) as Record<string, unknown> | null;
+          if (!previous || typeof previous.start_time_utc !== "string") continue;
+          const previousStart = new Date(previous.start_time_utc).getTime();
+          const isBackToBack =
+            previousStart > 0 &&
+            currentStart - previousStart >= 0 &&
+            currentStart - previousStart <= 36 * 3600 * 1000;
+          if (teamId === String(game.away_team_id)) previousAway = isBackToBack;
+          if (teamId === String(game.home_team_id)) previousHome = isBackToBack;
+        }
+      }
+
+      return textResult({
+        game_id,
+        date: game.game_date,
+        start_time_utc: game.start_time_utc,
+        status: game.status,
+        away: teamsMap.get(String(game.away_team_id)) ?? null,
+        home: teamsMap.get(String(game.home_team_id)) ?? null,
+        updated_at: now.toISOString(),
+        context: {
+          localia: "se determina por lado de equipo",
+          back_to_back: {
+            away: previousAway,
+            home: previousHome,
+          },
+          rest: {
+            away: null,
+            home: null,
+          },
+          pace: null,
+          defensive_metrics: null,
+          unavailable: [
+            "ritmo/pace no disponible",
+            "descanso exacto no disponible",
+            "métricas defensivas verificables no disponibles",
+          ],
+        },
+        line_policy: buildLineMetadata(),
+      });
+    }
+  );
+
+  // --- get_defensive_matchups ---
+  server.registerTool(
+    "get_defensive_matchups",
+    {
+      description:
+        "Indica la disponibilidad de métricas defensivas verificables. No fabrica ratings ni proyecciones.",
+      inputSchema: z.object({
+        game_id: z.string().min(3),
+      }),
+    },
+    async ({ game_id }) => textResult({
+      game_id,
+      updated_at: new Date().toISOString(),
+      source_status: "not_available",
+      source: null,
+      metrics: null,
+      caveat:
+        "No existen métricas defensivas verificables ni una fuente confiable integrada; no interpretar ausencia como valor neutral.",
+      line_policy: buildLineMetadata(),
+    }),
+  );
+
   // --- get_injuries ---
   server.registerTool(
     "get_injuries",
@@ -874,45 +1756,6 @@ async function handleMcpRequest(request: Request): Promise<Response> {
         gameByPlayerId,
       });
       return textResult(views);
-    }
-  );
-
-  // --- get_player_prop_odds (PropLine) ---
-  server.registerTool(
-    "get_player_prop_odds",
-    {
-      description: "Obtiene cuotas de player props NBA desde PropLine (backend).",
-      inputSchema: z.object({
-        event_id: z.string().optional().describe("ID de evento PropLine"),
-        date: z.string().optional().describe("Fecha YYYY-MM-DD para filtrar eventos"),
-        player: z.string().optional().describe("Nombre parcial del jugador"),
-        market: z.string().optional().describe("Mercado PropLine (player_points, etc.)"),
-      }),
-    },
-    async ({ event_id, date, player, market }) => {
-      try {
-        const { fetchPropLineEvents, fetchPropLineOdds, normalizePropLineOdds } = await import("@/lib/propline");
-        let events: unknown[] = [];
-        if (event_id) {
-          events = [{ id: event_id }];
-        } else {
-          const all = await fetchPropLineEvents();
-          events = date ? all.filter((e) => String((e as Record<string,unknown>).commence_time ?? "").startsWith(date)) : all.slice(0, 3);
-        }
-        const rows: unknown[] = [];
-        for (const ev of events.slice(0, 5)) {
-          const payload = await fetchPropLineOdds(String((ev as Record<string,unknown>).id));
-          const normalized = normalizePropLineOdds(payload);
-          for (const r of normalized) {
-            if (player && !String(r.player ?? "").toLowerCase().includes(player.toLowerCase())) continue;
-            if (market && r.market !== market) continue;
-            rows.push(r);
-          }
-        }
-        return textResult(rows);
-      } catch (e) {
-        return errorResult(String(e));
-      }
     }
   );
 

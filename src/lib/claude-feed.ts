@@ -118,17 +118,6 @@ type StandingRow = {
   last_ten_record: string | null;
 };
 
-type OddsContext = {
-  spread: number | null;
-  spread_team: string | null;
-  home_spread: number | null;
-  away_spread: number | null;
-  total: number | null;
-  moneyline: { away: number | null; home: number | null };
-  odds_source: string;
-  back_to_back: { away: boolean; home: boolean };
-};
-
 export type ClaudeGameLog = {
   game_id: string;
   date: string | null;
@@ -168,7 +157,9 @@ export type ClaudeFeed = {
     away: { team_id: number; name: string; abbreviation: string; city: string; home: false };
     home: { team_id: number; name: string; abbreviation: string; city: string; home: true };
     score: { away: number | null; home: number | null };
-    context: OddsContext;
+    context: {
+      back_to_back: { away: boolean; home: boolean };
+    };
   }>;
   injuries: Array<{
     name: string | null;
@@ -347,217 +338,6 @@ function latestWindow(games: ClaudeGameLog[], count: number): { summary: Record<
   return { summary: summarizeGames(slot), dnp: slot.filter((game) => game.did_not_play).length };
 }
 
-function buildOddsContext(): OddsContext {
-  return {
-    spread: null,
-    spread_team: null,
-    home_spread: null,
-    away_spread: null,
-    total: null,
-    moneyline: { away: null, home: null },
-    odds_source: "no_disponible",
-    back_to_back: { away: false, home: false },
-  };
-}
-
-// --- Cuotas ESPN (misma lógica que scripts/generar_datos_nba.py) -------------
-
-const ESPN_SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard";
-const ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary";
-const ESPN_TEAM_ABBREVIATIONS: Record<string, string> = {
-  GS: "GSW",
-  NY: "NYK",
-  SA: "SAS",
-  NO: "NOP",
-  UTAH: "UTA",
-  PHO: "PHX",
-  WSH: "WAS",
-  BKL: "BKN",
-};
-
-function espnAbbreviation(value: string | null | undefined): string {
-  const text = (value ?? "").trim().toUpperCase();
-  return ESPN_TEAM_ABBREVIATIONS[text] ?? text;
-}
-
-function oddsNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function moneylineToInt(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(String(value).replace("+", "").trim());
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
-}
-
-function moneylineFromOdds(side: Record<string, unknown> | undefined, moneylines: unknown): number | null {
-  if (moneylines && typeof moneylines === "object") {
-    const close = (moneylines as Record<string, unknown>).close ?? (moneylines as Record<string, unknown>).open;
-    if (close && typeof close === "object") {
-      const value = moneylineToInt((close as Record<string, unknown>).odds);
-      if (value !== null) return value;
-    }
-  }
-  if (side) return moneylineToInt(side.moneyLine);
-  return null;
-}
-
-type EspnGame = {
-  espnId: string;
-  dateEt: string;
-  awayAbbr: string;
-  homeAbbr: string;
-  spread: number | null;
-  spreadTeam: string | null;
-  total: number | null;
-  details: string | null;
-  awayMoneyline: number | null;
-  homeMoneyline: number | null;
-  provider: string;
-};
-
-async function fetchEspnGamesForDay(day: string): Promise<EspnGame[]> {
-  const url = `${ESPN_SCOREBOARD}?dates=${day.replaceAll("-", "")}&limit=60`;
-  try {
-    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
-    if (!response.ok) return [];
-    const payload = (await response.json()) as { events?: Array<Record<string, unknown>> };
-    const games: EspnGame[] = [];
-    for (const event of payload.events ?? []) {
-      const competitions = (event.competitions as Array<Record<string, unknown>> | undefined) ?? [];
-      const competition = competitions[0] ?? {};
-      const competitors = (competition.competitors as Array<Record<string, unknown>> | undefined) ?? [];
-      const away = competitors.find((item) => item.homeAway === "away");
-      const home = competitors.find((item) => item.homeAway === "home");
-      if (!away || !home) continue;
-      const oddsList = (competition.odds as Array<Record<string, unknown>> | undefined) ?? [];
-      const odds = oddsList[0] ?? {};
-      const provider = odds.provider as Record<string, unknown> | undefined;
-      const awayOdds = (odds.awayTeamOdds as Record<string, unknown> | undefined) ?? {};
-      const homeOdds = (odds.homeTeamOdds as Record<string, unknown> | undefined) ?? {};
-      const awayTeam = ((away.team as Record<string, unknown> | undefined) ?? {}).abbreviation as string | undefined;
-      const homeTeam = ((home.team as Record<string, unknown> | undefined) ?? {}).abbreviation as string | undefined;
-      const details = typeof odds.details === "string" ? odds.details : null;
-      let spreadTeam: string | null = null;
-      if (details) spreadTeam = espnAbbreviation(details.split(" ")[0]);
-      else if (awayOdds.favorite) spreadTeam = espnAbbreviation(awayTeam);
-      else if (homeOdds.favorite) spreadTeam = espnAbbreviation(homeTeam);
-      games.push({
-        espnId: String(event.id ?? ""),
-        dateEt: String(event.date ?? ""),
-        awayAbbr: espnAbbreviation(awayTeam),
-        homeAbbr: espnAbbreviation(homeTeam),
-        spread: oddsNumber(odds.spread),
-        spreadTeam,
-        total: oddsNumber(odds.overUnder),
-        details,
-        awayMoneyline: moneylineFromOdds(awayOdds, odds.moneyline ? (odds.moneyline as Record<string, unknown>).away : undefined),
-        homeMoneyline: moneylineFromOdds(homeOdds, odds.moneyline ? (odds.moneyline as Record<string, unknown>).home : undefined),
-        provider: (provider?.name as string | undefined) ?? "espn",
-      });
-    }
-    return games;
-  } catch {
-    return [];
-  }
-}
-
-async function fetchEspnSummaryOdds(eventId: string): Promise<Partial<EspnGame> | null> {
-  try {
-    const response = await fetch(`${ESPN_SUMMARY}?event=${eventId}`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as { pickcenter?: Array<Record<string, unknown>> };
-    const pick = payload.pickcenter?.[0];
-    if (!pick) return null;
-    const provider = pick.provider as Record<string, unknown> | undefined;
-    const details = typeof pick.details === "string" ? pick.details : null;
-    const pickProvider = (pick.name as string | undefined) ?? (provider?.name as string | undefined) ?? "espn";
-    return {
-      spread: oddsNumber(pick.spread),
-      total: oddsNumber(pick.overUnder),
-      details,
-      spreadTeam: details ? espnAbbreviation(details.split(" ")[0]) : null,
-      awayMoneyline: moneylineFromOdds(pick.awayTeamOdds as Record<string, unknown> | undefined, pick.moneyline ? (pick.moneyline as Record<string, unknown>).away : undefined),
-      homeMoneyline: moneylineFromOdds(pick.homeTeamOdds as Record<string, unknown> | undefined, pick.moneyline ? (pick.moneyline as Record<string, unknown>).home : undefined),
-      provider: pickProvider,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function resolveLiveOdds(
-  gameRows: GameRow[],
-  teamsById: Map<string, TeamRow>,
-  day: string,
-): Promise<Map<string, OddsContext>> {
-  const result = new Map<string, OddsContext>();
-  if (!gameRows.length) return result;
-  const candidates: EspnGame[] = [];
-  for (const offset of [0, -1, 1]) {
-    candidates.push(...(await fetchEspnGamesForDay(addDays(day, offset))));
-  }
-  const used = new Set<string>();
-  for (const game of gameRows) {
-    const awayAbbr = teamsById.get(game.away_team_id)?.abbreviation ?? "";
-    const homeAbbr = teamsById.get(game.home_team_id)?.abbreviation ?? "";
-    let best: { item: EspnGame; diff: number } | null = null;
-    for (const item of candidates) {
-      if (used.has(item.espnId) || item.awayAbbr !== awayAbbr || item.homeAbbr !== homeAbbr) continue;
-      let diff = 0;
-      if (game.start_time_utc && item.dateEt) {
-        diff = Math.abs(new Date(game.start_time_utc).getTime() - new Date(item.dateEt).getTime()) / 60000;
-      }
-      if (!best || diff < best.diff) best = { item, diff };
-    }
-    let odds: Partial<EspnGame> | null = null;
-    if (best && best.diff <= 600) {
-      used.add(best.item.espnId);
-      odds = best.item;
-    } else {
-      const fallback = candidates.find((item) => item.awayAbbr === awayAbbr && item.homeAbbr === homeAbbr && !used.has(item.espnId));
-      if (fallback) {
-        used.add(fallback.espnId);
-        odds = await fetchEspnSummaryOdds(fallback.espnId);
-      }
-    }
-    if (!odds) continue;
-    // ESPN expone `spread` como la línea del LOCAL; se normaliza a favorito negativo.
-    const rawSpread = odds.spread ?? null;
-    const total = odds.total ?? null;
-    if (rawSpread === null && total === null) continue;
-    let spreadTeam: string | null = null;
-    let homeSpread: number | null = null;
-    let awaySpread: number | null = null;
-    let favouriteLine: number | null = null;
-    if (rawSpread !== null) {
-      const details = (odds.details ?? "").toUpperCase();
-      spreadTeam =
-        (odds.spreadTeam ? espnAbbreviation(odds.spreadTeam) : null) ??
-        [awayAbbr, homeAbbr].find((abbr) => abbr && details.startsWith(abbr)) ??
-        (rawSpread < 0 ? homeAbbr : awayAbbr);
-      homeSpread = round(rawSpread, 1);
-      awaySpread = round(-rawSpread, 1);
-      favouriteLine = round(-Math.abs(rawSpread), 1);
-    }
-    result.set(game.external_id, {
-      spread: favouriteLine,
-      spread_team: spreadTeam,
-      home_spread: homeSpread,
-      away_spread: awaySpread,
-      total: total === null ? null : round(total, 1),
-      moneyline: { away: odds.awayMoneyline ?? null, home: odds.homeMoneyline ?? null },
-      odds_source: odds.provider ?? "espn",
-      back_to_back: { away: false, home: false },
-    });
-  }
-  return result;
-}
 
 type PlayerProfile = {
   name?: string | null;
@@ -1138,17 +918,9 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
     })
     .sort((left, right) => left.name.localeCompare(right.name));
 
-  const liveOdds = await resolveLiveOdds(gameRows, teamsById, jornadaDay);
-  if (gameRows.length && !liveOdds.size) {
-    warnings.push(
-      "Cuotas (spread/total) no disponibles para esta jornada: ESPN no publicó líneas para estos partidos.",
-    );
-  }
-
   const gamesPayload = gameRows.map((game) => {
     const away = teamsById.get(game.away_team_id);
     const home = teamsById.get(game.home_team_id);
-    const odds = liveOdds.get(game.external_id) ?? buildOddsContext();
     return {
       game_id: game.external_id,
       date: game.game_date?.slice(0, 10) ?? null,
@@ -1170,7 +942,6 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
       },
       score: { away: game.away_score, home: game.home_score },
       context: {
-        ...odds,
         back_to_back: {
           away: previousTeams.has(game.away_team_id),
           home: previousTeams.has(game.home_team_id),
@@ -1189,7 +960,6 @@ export async function loadClaudeFeed(): Promise<ClaudeFeed> {
     source: {
       supabase: "games, players, player_game_stats, player_season_stats, injury_snapshots, standings",
       nba_api: null,
-      odds: liveOdds.size ? "ESPN scoreboard/summary" : null,
       live: "api/datos (Next.js en tiempo real)",
     },
     games: gamesPayload,
@@ -1221,12 +991,8 @@ export function buildClaudeSummary(data: ClaudeFeed): string {
   lines.push("PARTIDOS (hora UTC)");
   for (const game of data.games) {
     const b2b = game.context.back_to_back;
-    const ctx = game.context;
-    const spreadText = ctx.spread === null ? "n/d" : `${ctx.spread_team ?? "?"} ${ctx.spread > 0 ? "+" : ""}${ctx.spread}`;
-    const totalText = ctx.total === null ? "n/d" : String(ctx.total);
-    const mlText = ctx.moneyline.away !== null && ctx.moneyline.home !== null ? `${game.away.abbreviation} ${ctx.moneyline.away} / ${game.home.abbreviation} ${ctx.moneyline.home}` : "n/d";
     lines.push(
-      `- ${game.game_id} | ${game.away.abbreviation} @ ${game.home.abbreviation} | ${game.start_time_utc ?? "hora n/d"} | ${game.status} | Spread ${spreadText} | Total ${totalText} | ML ${mlText} | B2B ${game.away.abbreviation}=${b2b.away ? "si" : "no"} ${game.home.abbreviation}=${b2b.home ? "si" : "no"}`,
+      `- ${game.game_id} | ${game.away.abbreviation} @ ${game.home.abbreviation} | ${game.start_time_utc ?? "hora n/d"} | ${game.status} | B2B ${game.away.abbreviation}=${b2b.away ? "si" : "no"} ${game.home.abbreviation}=${b2b.home ? "si" : "no"}`,
     );
   }
   lines.push("", "LESIONES / DISPONIBILIDAD (último reporte por jugador)");

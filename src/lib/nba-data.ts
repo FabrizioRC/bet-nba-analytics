@@ -41,13 +41,10 @@ export type NbaGame = {
   away: NbaTeam;
   home: NbaTeam;
   context: {
-    spread: number | null;
-    total: number | null;
     back_to_back: {
       away: boolean;
       home: boolean;
     };
-    odds_source: string;
   };
 };
 

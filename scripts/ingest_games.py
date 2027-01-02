@@ -925,7 +925,7 @@ def _filter_incremental(
         et_day = game_time.astimezone(ESPN_NBA_TIME_ZONE).date()
         if window_start <= et_day <= window_end:
             # Ventana reciente: resultados que acaban de cerrarse, partidos en
-            # vivo y próximos días (cambios de horario, cuotas...).
+            # calendario de partidos vivos y próximos días.
             filtered.append(source_game)
     LOGGER.info(
         "Filtro incremental: %s de %s partidos requieren proceso",

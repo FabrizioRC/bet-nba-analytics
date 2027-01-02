@@ -179,14 +179,11 @@ jobs:
           ]
           assert not bad, f"jugadores_perfil.json tiene valores inválidos: {bad[:5]}"
           assert {str(p["player_id"]) for p in data["players"]} <= set(profiles), "faltan perfiles de jugadores"
-          with_odds = [g for g in data["games"] if (g.get("context") or {}).get("spread") is not None]
           print(
               f"OK fecha={data['date']} partidos={len(data['games'])} "
-              f"con_cuotas={len(with_odds)} jugadores={len(data['players'])} "
+              f"jugadores={len(data['players'])} "
               f"con_log={len(with_log)} lesiones={len(data['injuries'])}"
           )
-          if not with_odds:
-              print("AVISO: ESPN no publicó cuotas para esta jornada; la fuente sigue siendo válida.")
           summary = Path("public/resumen.txt")
           assert summary.exists() and summary.stat().st_size > 0, "resumen.txt vacío"
           print("resumen.txt OK", summary.stat().st_size, "bytes")

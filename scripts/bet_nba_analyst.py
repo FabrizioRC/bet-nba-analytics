@@ -3,8 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
+import subprocess
+import sys
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +15,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "conservative": True,
     "min_recent_games": 5,
     "max_candidates": None,
-    "markets": ["PTS", "REB", "AST", "PRA", "PR", "PA", "RA"],
+    "markets": ["PTS", "REB", "AST", "PRA", "PR", "RA"],
     "exclude_statuses": [
         "out",
         "injured reserve",
@@ -27,36 +30,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "day-to-day",
     ],
     "require_known_availability": True,
-    # Los `Unknown` con uso reciente verificable entran al análisis estadístico y
-    # a la lista de candidatos, pero SIEMPRE conservan su estado `Unknown` y
-    # quedan como `pending_verification`: nunca son picks oficiales ni
-    # `Available` hasta confirmar disponibilidad actual.
+    # Los `Unknown` con uso reciente verificable pueden entrar al análisis
+    # estadístico, pero conservan su incertidumbre y no reciben un pick oficial
+    # hasta contar con disponibilidad confiable.
     "allow_verified_unknown": True,
     "min_games_last_10": 8,
     "min_starter_rate_last_10": 0.6,
     "require_season_stats": True,
     "require_recent_stats": True,
-    "prop_line": {"enabled": True, "timeout_seconds": 30},
 }
+REJECTED = "rejected"
+NOT_OFFICIAL = "not_official"
+STATISTICAL_MARKETS = ("PTS", "REB", "AST", "PR", "RA", "PRA")
 
-CANDIDATE_STATUS_CONFIRMED = "confirmed"
-CANDIDATE_STATUS_PENDING = "pending_verification"
-CANDIDATE_STATUS_LABELS = {
-    CANDIDATE_STATUS_CONFIRMED: "disponibilidad confirmada (pick oficial elegible)",
-    CANDIDATE_STATUS_PENDING: "pendiente de verificación (sin recomendación de apuesta)",
-}
-
-# Mercados BET -> mercado PropLine. PTS/REB/AST/PRA/PR/RA tienen mercado
-# equivalente en PropLine; PA no tiene mercado directo (se deja sin cuotas,
-# nunca se inventa ni se aproxima con otro mercado).
-MARKET_TO_PROPLINE = {
-    "PTS": "player_points",
-    "REB": "player_rebounds",
-    "AST": "player_assists",
-    "PRA": "player_points_rebounds_assists",
-    "PR": "player_points_rebounds",
-    "RA": "player_rebounds_assists",
-}
 
 def resolve_root() -> Path:
     """Raíz del repo: override explícito o carpeta padre de `scripts/`."""
@@ -230,6 +216,142 @@ def _recent_games_played(player: dict[str, Any]) -> list[dict[str, Any]]:
     return [game for game in games if isinstance(game, dict) and not game.get("did_not_play")]
 
 
+def _market_values(game: dict[str, Any], market: str) -> float | None:
+    if market == "PTS":
+        value = game.get("points")
+    elif market == "REB":
+        value = game.get("rebounds")
+    elif market == "AST":
+        value = game.get("assists")
+    elif market == "PR":
+        value = game.get("PR")
+        if value is None:
+            points, rebounds = game.get("points"), game.get("rebounds")
+            value = None if points is None or rebounds is None else points + rebounds
+    elif market == "RA":
+        value = game.get("RA")
+        if value is None:
+            rebounds, assists = game.get("rebounds"), game.get("assists")
+            value = None if rebounds is None or assists is None else rebounds + assists
+    elif market == "PRA":
+        value = game.get("PRA")
+        if value is None:
+            points, rebounds, assists = game.get("points"), game.get("rebounds"), game.get("assists")
+            value = None if points is None or rebounds is None or assists is None else points + rebounds + assists
+    else:
+        return None
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _round_half(value: float) -> float:
+    return round(value * 2) / 2
+
+
+def _window_hit(values: list[float], line: float, side: str) -> dict[str, Any]:
+    if not values:
+        return {"games": 0, "hits": 0, "rate": None}
+    hits = sum(value > line for value in values) if side == "Over" else sum(value < line for value in values)
+    return {"games": len(values), "hits": hits, "rate": round(hits / len(values), 4)}
+
+
+def statistical_analysis(player: dict[str, Any], config: dict[str, Any]) -> dict[str, Any] | None:
+    """Construye una selección estadística sin inferir probabilidades ni precios."""
+    played = _recent_games_played(player)
+    minimum = int(config.get("min_recent_games") or 5)
+    if len(played) < minimum:
+        return None
+
+    market_results: list[dict[str, Any]] = []
+    for market in STATISTICAL_MARKETS:
+        values = [
+            value
+            for game in played
+            if (value := _market_values(game, market)) is not None
+        ]
+        if len(values) < minimum:
+            continue
+        average = sum(values) / len(values)
+        median = statistics.median(values)
+        deviation = statistics.pstdev(values) if len(values) > 1 else 0.0
+        difference = average - median
+        side = "Over" if difference >= 0.5 else "Under"
+        line = _round_half(median + 0.5 if side == "Under" else median)
+        l5 = _window_hit(values[:5], line, side)
+        l10 = _window_hit(values[:10], line, side)
+        l15 = _window_hit(values[:15], line, side)
+        if l10["rate"] is None or l10["rate"] < 0.55:
+            continue
+        if l15["rate"] is not None and l15["rate"] < 0.50:
+            continue
+        minutes = [
+            float(game["minutes"])
+            for game in played[:15]
+            if isinstance(game.get("minutes"), (int, float))
+        ]
+        avg_minutes = sum(minutes) / len(minutes) if minutes else None
+        minute_deviation = statistics.pstdev(minutes) if len(minutes) > 1 else 0.0
+        if avg_minutes is not None and avg_minutes < 15:
+            continue
+        if avg_minutes and avg_minutes > 0:
+            variation = deviation / max(abs(average), 1.0)
+            minute_variation = minute_deviation / avg_minutes
+        else:
+            variation = 1.0
+            minute_variation = 1.0
+        if minute_variation > 0.35:
+            continue
+        confidence = "alta" if l10["rate"] >= 0.7 and l15["rate"] is not None and l15["rate"] >= 0.65 else "media"
+        if variation >= 0.5:
+            confidence = "baja"
+        market_results.append(
+            {
+                "market": market,
+                "side": side,
+                "suggested_line": line,
+                "average": round(average, 2),
+                "median": round(median, 2),
+                "deviation": round(deviation, 2),
+                "l5": l5,
+                "l10": l10,
+                "l15": l15,
+                "minutes_average": round(avg_minutes, 2) if avg_minutes is not None else None,
+                "minutes_deviation": round(minute_deviation, 2),
+                "confidence": confidence,
+                "data_basis": "historial real de partidos disputados; no usa partidos futuros",
+            }
+        )
+
+    if not market_results:
+        return None
+    return max(
+        market_results,
+        key=lambda item: (
+            item["l10"]["rate"] or 0,
+            item["l15"]["rate"] or 0,
+            1 if item["confidence"] == "alta" else 0,
+        ),
+    )
+
+
+def _context_for_game(data: dict[str, Any], game_id: Any) -> dict[str, Any]:
+    for game in data.get("games") or []:
+        if str(game.get("game_id")) == str(game_id):
+            context = game.get("context") if isinstance(game.get("context"), dict) else {}
+            back_to_back = context.get("back_to_back") if isinstance(context.get("back_to_back"), dict) else {}
+            return {
+                "home": None,
+                "back_to_back": back_to_back,
+                "game_total": context.get("total"),
+                "defensive_data": "no disponible en el feed",
+            }
+    return {
+        "home": None,
+        "back_to_back": None,
+        "game_total": None,
+        "defensive_data": "no disponible en el feed",
+    }
+
+
 UNKNOWN_EXCLUDED_BASE = "disponibilidad desconocida (sin reporte)"
 UNKNOWN_REASON_SAMPLE = f"{UNKNOWN_EXCLUDED_BASE}: muestra reciente insuficiente"
 UNKNOWN_REASON_STARTER = f"{UNKNOWN_EXCLUDED_BASE}: titularidad reciente insuficiente"
@@ -310,23 +432,21 @@ def _games_summary(
 def _refresh_candidate_groups(result: dict[str, Any]) -> None:
     """Recalcula listas y resumen de candidatos a partir de `result["candidates"]`."""
     candidates = result.get("candidates") or []
-    confirmed = [c for c in candidates if c.get("candidate_status") == CANDIDATE_STATUS_CONFIRMED]
-    pending = [c for c in candidates if c.get("candidate_status") == CANDIDATE_STATUS_PENDING]
-    result["candidates_confirmed"] = confirmed
-    result["candidates_pending_verification"] = pending
+    statistical_picks = [c for c in candidates if c.get("statistical_pick")]
+    rejected = [c for c in candidates if c.get("selection_status") == REJECTED]
+    result["statistical_picks"] = statistical_picks
+    result["rejected"] = rejected
     result["candidate_summary"] = {
         "total": len(candidates),
-        "confirmed": len(confirmed),
-        "pending_verification": len(pending),
-        "official_picks": len(confirmed),
-        "recommendable_bets": len(confirmed),
+        "statistical_picks": len(statistical_picks),
+        "rejected": len(rejected),
     }
 
 
 def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-    """Evalúa TODOS los jugadores del feed, con o sin cuotas PropLine.
+    """Evalúa TODOS los jugadores del feed.
 
-    El análisis es puramente estadístico/disponibilidad: no depende de PropLine.
+    El análisis es puramente estadístico/disponibilidad.
     Cada jugador queda en `evaluated` con su motivo de exclusión (o `null`).
     """
     games = data.get("games") or []
@@ -391,7 +511,7 @@ def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, 
             or (not status and combined_status in {"unknown", None})
         ):
             # `Unknown` sin confirmación oficial: solo se admite como
-            # `pending_verification` si hay evidencia real de uso reciente y
+            # `Unknown` verificable si hay evidencia real de uso reciente y
             # aun así nunca es pick oficial ni `Available`.
             if allow_verified_unknown:
                 verified, reason, note = _unknown_verified(player, config)
@@ -438,16 +558,15 @@ def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, 
         if exclusion_reason:
             reason_counts[exclusion_reason] = reason_counts.get(exclusion_reason, 0) + 1
         else:
-            # Un candidato solo es `confirmed` si su disponibilidad está
-            # confirmada explícitamente (`Available` real, `pick_eligible`).
-            # `Unknown` verificado queda `pending_verification`: conserva su
-            # estado y no es pick oficial ni recomendación de apuesta.
-            is_confirmed = combined_status == "available" or status in {"available", "active"}
-            if pick_eligible is not None and pick_eligible is False:
-                is_confirmed = False
-            candidate_status = (
-                CANDIDATE_STATUS_CONFIRMED if is_confirmed else CANDIDATE_STATUS_PENDING
-            )
+            statistical = statistical_analysis(player, config)
+            if statistical is not None:
+                selection_status = NOT_OFFICIAL
+                statistical_pick = True
+                rejected_reason = None
+            else:
+                selection_status = REJECTED
+                statistical_pick = False
+                rejected_reason = "no supera los criterios estadísticos conservadores de muestra, consistencia y estabilidad"
             candidates.append(
                 {
                     "player_id": player.get("player_id"),
@@ -460,19 +579,15 @@ def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, 
                     "last_5": player.get("last_5"),
                     "last_10": player.get("last_10"),
                     "last_15": player.get("last_15"),
+                    "_recent_games_detail": player.get("last_15_games"),
                     "availability": player.get("availability"),
                     "availability_status": combined_status or status or None,
                     "availability_basis": availability_basis,
                     "availability_note": availability_note,
-                    "candidate_status": candidate_status,
-                    "pick_official": is_confirmed,
-                    "bet_recommendation": is_confirmed,
-                    "verification_required": not is_confirmed,
-                    "verification_reason": None
-                    if is_confirmed
-                    else "estado Unknown: se requiere confirmación actual de disponibilidad antes de recomendar apuesta",
-                    "odds": None,
-                    "odds_status": "sin cuotas consultadas" if not (config.get("prop_line") or {}).get("enabled", True) else "pendiente",
+                    "statistical_pick": statistical_pick,
+                    "selection_status": selection_status,
+                    "rejected_reason": rejected_reason,
+                    "statistical_selection": statistical,
                 }
             )
 
@@ -496,6 +611,9 @@ def evaluate_players(data: dict[str, Any], config: dict[str, Any]) -> dict[str, 
         ],
         "game_summary": _games_summary(games, players, per_game),
     }
+    for candidate in candidates:
+        candidate["final_pick"] = False
+        candidate["selection_status"] = NOT_OFFICIAL
     _refresh_candidate_groups(result)
     return result
 
@@ -546,7 +664,6 @@ def _normalize_player_id(value: Any) -> str | None:
     if not text:
         return None
     if ":" in text:
-        # PropLine usa identificadores como `nba:203932`.
         text = text.rsplit(":", 1)[-1]
     return text
 
@@ -562,126 +679,19 @@ def _selection_matches_player(selection: dict[str, Any], candidate: dict[str, An
     return bool(selection_name) and selection_name == candidate_name
 
 
-def attach_prop_line_odds(
-    result: dict[str, Any],
-    config: dict[str, Any],
-    client: Any = None,
-    warnings: list[str] | None = None,
-) -> list[str]:
-    """Integra cuotas PropLine DESPUÉS del análisis estadístico.
-
-    Cruza por:
-    - partido: `game_id` del candidato -> evento PropLine por equipos;
-    - jugador: `player_id` o nombre normalizado;
-    - mercado: `MARKET_TO_PROPLINE[market]` exacto.
-    Si no hay cuota para un candidato, `odds` queda `None` y `odds_status`
-    explica el motivo; nunca se inventan líneas ni probabilidades.
-    """
-    warnings = warnings if warnings is not None else []
-    prop_config = config.get("prop_line") or {}
-    if not prop_config.get("enabled", True):
-        for candidate in result.get("candidates") or []:
-            candidate["odds_status"] = "PropLine deshabilitado"
-        return warnings
-    if client is None:
-        for candidate in result.get("candidates") or []:
-            candidate["odds_status"] = "cliente PropLine no disponible"
-        return warnings
-
-    timeout = int(prop_config.get("timeout_seconds", 30))
-    try:
-        events = client.fetch_events(timeout=timeout)
-    except Exception as error:  # noqa: BLE001
-        warnings.append(f"PropLine no disponible: {error}")
-        for candidate in result.get("candidates") or []:
-            candidate["odds_status"] = "PropLine no disponible"
-        return warnings
-
-    games_by_id = {str(game.get("game_id")): game for game in result.get("games") or [] if game.get("game_id") is not None}
-    odds_by_game: dict[str, list[dict[str, Any]]] = {}
-    odds_events: dict[str, dict[str, Any]] = {}
-    for game_id, game in games_by_id.items():
-        event = _match_game_event(game, events)
-        if event is None:
-            continue
-        event_id = str(event.get("id"))
-        odds_events[game_id] = event
-        try:
-            odds = client.fetch_odds(event_id, timeout=timeout)
-        except Exception as error:  # noqa: BLE001
-            warnings.append(
-                f"PropLine sin cuotas para {event.get('away_team')} @ {event.get('home_team')}: {error}"
-            )
-            continue
-        odds_by_game[game_id] = client.normalize_odds(odds)
-
-    markets_config = list(config.get("markets") or DEFAULT_CONFIG["markets"])
-    for candidate in result.get("candidates") or []:
-        raw_game_id = candidate.get("game_id")
-        game_id = str(raw_game_id) if raw_game_id is not None else ""
-        game = games_by_id.get(game_id)
-        selections = odds_by_game.get(game_id, [])
-        if not selections:
-            # Sin cuotas por game_id: intentar localizar el partido por equipos
-            # (algunos feeds no traen game_id o usan otro identificador).
-            team_abbr = normalize_name(candidate.get("team"))
-            opponent_abbr = normalize_name(candidate.get("opponent"))
-            for fallback_id, fallback_game in games_by_id.items():
-                if fallback_id == game_id or not team_abbr or not opponent_abbr:
-                    continue
-                sides = {
-                    normalize_name((fallback_game.get("away") or {}).get("abbreviation")),
-                    normalize_name((fallback_game.get("home") or {}).get("abbreviation")),
-                }
-                if sides == {team_abbr, opponent_abbr}:
-                    game = fallback_game
-                    game_id = fallback_id
-                    selections = odds_by_game.get(game_id, [])
-                    break
-        if game is None:
-            candidate["odds_status"] = "candidato sin partido en juegos"
-            continue
-        if game_id not in odds_events:
-            candidate["odds_status"] = "sin evento PropLine para el partido"
-            continue
-        if not selections:
-            candidate["odds_status"] = "sin cuotas PropLine para el partido"
-            continue
-        attached: dict[str, list[dict[str, Any]]] = {}
-        for market in markets_config:
-            prop_market = MARKET_TO_PROPLINE.get(market)
-            if prop_market is None:
-                continue
-            matches = [
-                selection
-                for selection in selections
-                if selection.get("market") == prop_market
-                and _selection_matches_player(selection, candidate)
-                and _event_side_matches_selection(game, selection)
-            ]
-            if matches:
-                attached[market] = matches
-        candidate["odds"] = attached or None
-        candidate["odds_status"] = "ok" if attached else "jugador sin cuotas en los mercados consultados"
-
-    return warnings
-
-
-def _odds_text(odds: Any) -> str:
-    if not odds:
-        return "sin cuotas (sin datos de PropLine)"
-    parts: list[str] = []
-    for market, selections in odds.items():
-        for selection in selections:
-            price = selection.get("price_american")
-            decimal = selection.get("price_decimal")
-            price_text = f"{price:+g}" if isinstance(price, (int, float)) else "n/d"
-            decimal_text = f"{decimal:g}" if isinstance(decimal, (int, float)) else "n/d"
-            parts.append(
-                f"{market} {selection.get('side') or '?'} {selection.get('line')} "
-                f"({price_text} / {decimal_text}) {selection.get('bookmaker') or '?'}"
-            )
-    return "; ".join(parts)
+def build_data_gaps(candidates: list[dict[str, Any]], freshness: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "feed": freshness,
+        "availability_context_pending": [
+            {
+                "player_id": candidate.get("player_id"),
+                "name": candidate.get("name"),
+                "game_id": candidate.get("game_id"),
+            }
+            for candidate in candidates
+            if candidate.get("availability_status") in {"unknown", "desconocido", None}
+        ],
+    }
 
 
 def write_outputs(
@@ -692,6 +702,7 @@ def write_outputs(
     warnings: list[str],
     dry_run: bool = False,
     paths: dict[str, Any] | None = None,
+    freshness: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
     if dry_run:
         return {}
@@ -705,16 +716,11 @@ def write_outputs(
     candidates = result.get("candidates") or []
     excluded = sum(1 for item in evaluated if item.get("exclusion_reason"))
     # Se derivan siempre de `candidates` para que la separación sea coherente
-    # aunque `candidates` se modifique (p. ej. `max_candidates`).
-    confirmed = [c for c in candidates if c.get("candidate_status") == CANDIDATE_STATUS_CONFIRMED]
-    pending = [c for c in candidates if c.get("candidate_status") == CANDIDATE_STATUS_PENDING]
+    # y no se pierdan candidatos elegibles por límites de presentación.
     candidate_summary = result.get("candidate_summary") or {
         "total": len(candidates),
-        "confirmed": len(confirmed),
-        "pending_verification": len(pending),
-        "official_picks": len(confirmed),
-        "recommendable_bets": len(confirmed),
     }
+    data_gaps = build_data_gaps(candidates, freshness or feed_freshness(data))
 
     candidates_path = resolved["candidates"]
     candidates_path.write_text(
@@ -722,16 +728,19 @@ def write_outputs(
             {
                 "generated_at_utc": generated_at,
                 "date": date,
+                "timezone": data.get("timezone"),
+                "jornada_status": data.get("jornada_status"),
+                "requested_date": data.get("requested_date"),
                 "config": config,
                 "warnings": warnings,
-                "candidate_status_labels": CANDIDATE_STATUS_LABELS,
+                "data_gaps": data_gaps,
                 "candidate_summary": candidate_summary,
                 "games": result.get("game_summary") or [],
                 "exclusion_reasons": result.get("exclusion_reasons") or [],
                 "evaluated": evaluated,
                 "candidates": candidates,
-                "candidates_confirmed": confirmed,
-                "candidates_pending_verification": pending,
+                "statistical_picks": result.get("statistical_picks") or [],
+                "rejected": result.get("rejected") or [],
             },
             indent=2,
             ensure_ascii=False,
@@ -744,21 +753,18 @@ def write_outputs(
     lines = [
         "# BET NBA Analyst - Reporte",
         "",
-        "Criterio conservador: no se inventan probabilidades, cuotas ni datos faltantes. "
-        "Cuotas PropLine integradas después del análisis estadístico.",
-        "Los candidatos con estado `Unknown` verificado se mantienen como "
-        "PENDIENTES DE VERIFICACIÓN: conservan su estado Unknown, no son pick oficial, "
-        "no son Available y no llevan recomendación de apuesta hasta confirmar disponibilidad.",
+        "Criterio conservador: no se inventan probabilidades, líneas ni datos faltantes.",
+        "La selección es exclusivamente estadística y contextual.",
         "",
         f"Generado (UTC): {generated_at}",
         f"Jornada: {date}",
+        f"Zona horaria de selección: {data.get('timezone') or 'America/Lima'}",
+        f"Estado de jornada: {data.get('jornada_status') or 'hoy'}",
         f"Partidos: {len(result.get('games') or [])}",
         f"Jugadores evaluados: {len(evaluated)}",
-        f"Candidatos: {len(candidates)} "
-        f"(confirmados {candidate_summary.get('confirmed', 0)} · "
-        f"pendientes de verificación {candidate_summary.get('pending_verification', 0)})",
-        f"Picks oficiales (solo confirmados): {candidate_summary.get('official_picks', 0)}",
-        f"Recomendaciones de apuesta: {candidate_summary.get('recommendable_bets', 0)}",
+        f"Candidatos auditados: {len(candidates)}",
+        f"Picks estadísticos: {candidate_summary.get('statistical_picks', 0)}",
+        f"Descartados estadísticamente: {candidate_summary.get('rejected', 0)}",
         f"Excluidos: {excluded}",
         "",
         "## Partidos y cobertura",
@@ -781,33 +787,49 @@ def write_outputs(
     for item in reasons:
         lines.append(f"- {item.get('reason')}: {item.get('count')}")
 
-    def _candidate_line(candidate: dict[str, Any]) -> str:
-        line = (
-            f"- {candidate['name']} ({candidate['team']} vs {candidate['opponent']}) | "
-            f"disponibilidad {candidate.get('availability_status') or 'desconocida'} "
-            f"[{candidate.get('availability_basis') or 'reporte'}] | "
-            f"temporada {candidate['season']} | últimos 5 {candidate['last_5']} | "
-            f"últimos 10 {candidate['last_10']} | cuotas {_odds_text(candidate.get('odds'))} | "
-            f"estado cuotas: {candidate.get('odds_status')}"
+    lines.extend(["", "## Datos pendientes y faltantes", ""])
+    if data_gaps["feed"].get("fresh"):
+        lines.append("- Feed: actualizado dentro de los últimos 15 minutos.")
+    else:
+        lines.append(
+            f"- Feed: frescura no confirmada ({data_gaps['feed'].get('age_seconds')} segundos desde la actualización)."
         )
-        if candidate.get("verification_required"):
-            line += (
-                " | NO RECOMENDAR APUESTA: pendiente de verificación actual de "
-                "disponibilidad (estado Unknown)"
-            )
-        return line
+    lines.append(
+        f"- Disponibilidad con contexto pendiente: "
+        f"{len(data_gaps['availability_context_pending'])} candidatos."
+    )
 
-    lines.extend(["", "## Candidatos con disponibilidad confirmada (pick oficial)", ""])
-    if not confirmed:
-        lines.append("Sin candidatos con disponibilidad confirmada.")
-    for candidate in confirmed:
-        lines.append(_candidate_line(candidate))
+    statistical_picks = result.get("statistical_picks") or []
+    rejected = result.get("rejected") or []
 
-    lines.extend(["", "## Candidatos pendientes de verificación (sin recomendación de apuesta)", ""])
-    if not pending:
-        lines.append("Sin candidatos pendientes de verificación.")
-    for candidate in pending:
-        lines.append(_candidate_line(candidate))
+    def _statistical_pick_line(candidate: dict[str, Any]) -> str:
+        selection = candidate.get("statistical_selection") or {}
+        market = selection.get("market")
+        side = selection.get("side")
+        line_value = selection.get("suggested_line")
+        l5 = selection.get("l5") or {}
+        l10 = selection.get("l10") or {}
+        l15 = selection.get("l15") or {}
+        return (
+            f"- {candidate['name']} ({candidate['team']} vs {candidate['opponent']}) | "
+            f"{market} {side} {line_value:g} (línea estadística sugerida, no línea de mercado) | "
+            f"L5 {l5.get('hits')}/{l5.get('games')} ({(l5.get('rate') or 0):.0%}) | "
+            f"L10 {l10.get('hits')}/{l10.get('games')} ({(l10.get('rate') or 0):.0%}) | "
+            f"L15 {l15.get('hits')}/{l15.get('games')} ({(l15.get('rate') or 0):.0%}) | "
+            f"promedio {selection.get('average')} | mediana {selection.get('median')} | "
+            f"desviación {selection.get('deviation')} | minutos {selection.get('minutes_average')} | "
+            f"confianza {selection.get('confidence')} | "
+            f"estado {candidate.get('selection_status')}"
+        )
+
+    lines.extend(["", "## Selecciones descartadas estadísticamente", ""])
+    if not rejected:
+        lines.append("Sin selecciones descartadas estadísticamente.")
+    for candidate in rejected:
+        lines.append(
+            f"- {candidate['name']} ({candidate['team']} vs {candidate['opponent']}) | "
+            f"{candidate.get('rejected_reason')}"
+        )
 
     lines.extend(["", "## Jugadores evaluados", ""])
     for item in evaluated:
@@ -837,10 +859,8 @@ def write_outputs(
         "excluded": excluded,
         "exclusion_reasons": reasons,
         "candidate_summary": candidate_summary,
-        "candidates_confirmed": len(confirmed),
-        "candidates_pending_verification": len(pending),
-        "candidates_with_odds": sum(1 for candidate in candidates if candidate.get("odds")),
-        "candidates_without_odds": sum(1 for candidate in candidates if not candidate.get("odds")),
+        "statistical_picks": len(result.get("statistical_picks") or []),
+        "rejected": len(result.get("rejected") or []),
         "warnings": warnings,
     }
     with history_path.open("a", encoding="utf-8") as handle:
@@ -877,6 +897,61 @@ def release_lock(lock_path: Path) -> None:
         pass
 
 
+def feed_freshness(data: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Evalúa frescura del feed sin descartar datos reales si están disponibles."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    generated_text = str(data.get("generated_at_utc") or "").strip()
+    generated_at: datetime | None = None
+    if generated_text:
+        try:
+            generated_at = datetime.fromisoformat(generated_text.replace("Z", "+00:00"))
+            if generated_at.tzinfo is None:
+                generated_at = generated_at.replace(tzinfo=timezone.utc)
+        except ValueError:
+            generated_at = None
+    age_seconds = (
+        int((current - generated_at.astimezone(timezone.utc)).total_seconds())
+        if generated_at is not None
+        else None
+    )
+    fresh = age_seconds is not None and 0 <= age_seconds <= 15 * 60
+    return {
+        "fresh": fresh,
+        "generated_at_utc": generated_text or None,
+        "age_seconds": age_seconds,
+        "max_age_seconds": 15 * 60,
+    }
+
+
+def refresh_default_feed(root: Path, data_path: Path) -> tuple[bool, str | None]:
+    """Regenera el feed de jornada antes de analizar el feed local por defecto."""
+    generator = root / "scripts" / "generar_datos_nba.py"
+    if not generator.exists():
+        return False, f"No existe el generador NBA: {generator}"
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(generator)],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "La actualización del feed NBA excedió el tiempo límite; se conserva el feed local."
+    except OSError as error:
+        return False, f"No se pudo actualizar el feed NBA: {error}; se conserva el feed local."
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        suffix = f" ({detail[-500:]})" if detail else ""
+        return False, f"La actualización del feed NBA falló; se conserva el feed local{suffix}"
+    if not data_path.exists():
+        return False, "El generador terminó, pero no creó public/datos.json; se conserva el feed local."
+    return True, None
+
+
 def run(
     *,
     root: Path | None = None,
@@ -895,13 +970,6 @@ def run(
 
     config_state = config_file_status(paths["config"])
     config, created = load_or_create_config(paths["config"])
-    data = load_data(paths["data"])
-    result = evaluate_players(data, config)
-    max_candidates = config.get("max_candidates")
-    if isinstance(max_candidates, int) and max_candidates > 0:
-        result["candidates"] = result["candidates"][:max_candidates]
-        _refresh_candidate_groups(result)
-
     warnings: list[str] = []
     if created:
         warnings.append(
@@ -920,25 +988,31 @@ def run(
     lock_path = None
     if not dry_run:
         lock_path = acquire_lock(root_value, paths["lock"])
+    freshness: dict[str, Any] = {
+        "fresh": False,
+        "generated_at_utc": None,
+        "age_seconds": None,
+        "max_age_seconds": 15 * 60,
+    }
 
     try:
-        if not dry_run:
-            if (config.get("prop_line") or {}).get("enabled", True):
-                if client is None:
-                    try:
-                        import propline_client  # type: ignore
-                    except Exception as error:  # noqa: BLE001
-                        warnings.append(f"No se pudo cargar el cliente PropLine: {error}")
-                        client = None
-                    else:
-                        client = propline_client
-                warnings = attach_prop_line_odds(result, config, client, warnings)
-            else:
-                for candidate in result["candidates"]:
-                    candidate["odds_status"] = "PropLine deshabilitado"
-        else:
-            for candidate in result["candidates"]:
-                candidate["odds_status"] = "dry-run: cuotas no consultadas"
+        feed_refreshed = False
+        feed_refresh_warning: str | None = None
+        if not dry_run and data_path is None and not os.getenv("BET_DATA_PATH"):
+            feed_refreshed, feed_refresh_warning = refresh_default_feed(root_value, paths["data"])
+            if feed_refresh_warning:
+                warnings.append(feed_refresh_warning)
+
+        data = load_data(paths["data"])
+        freshness = feed_freshness(data)
+        if not freshness["fresh"]:
+            age = freshness["age_seconds"]
+            age_text = f"{age // 60} minutos" if isinstance(age, int) else "timestamp inválido"
+            warnings.append(
+                f"Frescura del feed no confirmada (edad {age_text}; máximo 15 minutos). "
+                "Se conserva el método conservador y se marcan como pendientes los datos no confirmados."
+            )
+        result = evaluate_players(data, config)
 
         outputs = (
             {}
@@ -951,6 +1025,7 @@ def run(
                 warnings,
                 dry_run=False,
                 paths=paths,
+                freshness=freshness,
             )
         )
     finally:
@@ -960,15 +1035,19 @@ def run(
     evaluated = result["evaluated"]
     return {
         "date": data.get("date"),
+        "jornada_status": data.get("jornada_status"),
+        "requested_date": data.get("requested_date"),
+        "feed_generated_at_utc": data.get("generated_at_utc"),
+        "feed_refreshed": feed_refreshed,
+        "feed_freshness": freshness,
         "games": len(result["games"]),
         "evaluated": len(evaluated),
         "candidates": len(result["candidates"]),
         "candidate_summary": result["candidate_summary"],
-        "candidates_confirmed": len(result["candidates_confirmed"]),
-        "candidates_pending_verification": len(result["candidates_pending_verification"]),
+        "statistical_picks": len(result["statistical_picks"]),
+        "rejected": len(result["rejected"]),
         "excluded": sum(1 for item in evaluated if item.get("exclusion_reason")),
         "exclusion_reasons": result["exclusion_reasons"],
-        "candidates_with_odds": sum(1 for candidate in result["candidates"] if candidate.get("odds")),
         "warnings": warnings,
         "paths": {key: str(value) for key, value in paths.items()},
         "outputs": {key: str(value) for key, value in outputs.items()},
@@ -978,10 +1057,10 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Analiza la jornada NBA para BET sin inventar datos.")
+    parser = argparse.ArgumentParser(description="Genera datos auxiliares NBA para Claude; no selecciona picks oficiales.")
     parser.add_argument("--data", type=Path, default=None, help="Ruta a datos.json")
     parser.add_argument("--config", type=Path, default=None, help="Ruta a bet_config.json")
-    parser.add_argument("--dry-run", action="store_true", help="No escribe archivos ni cuotas")
+    parser.add_argument("--dry-run", action="store_true", help="No escribe archivos ni consulta fuentes externas")
     args = parser.parse_args(argv)
 
     payload = run(config_path=args.config, data_path=args.data, dry_run=args.dry_run)

@@ -107,8 +107,8 @@ export default async function DatosClaudePage() {
         <p className="mt-3 max-w-3xl text-sm leading-6 text-gray-400">
           Jornada <strong className="text-white">{data.date}</strong> · estado{" "}
           <strong className="text-white">{data.status}</strong> · temporada {data.season} ·{" "}
-          {sourceLabel}. Generado {data.generated_at_utc}. Incluye partidos con cuotas
-          (spread, total, moneyline) y back-to-back, lesiones/disponibilidad, jugadores
+          {sourceLabel}. Generado {data.generated_at_utc}. Incluye partidos,
+          back-to-back, lesiones/disponibilidad, jugadores
           con promedios de temporada y últimos 5/10/15, y el partido a partido de los
           últimos 15 de cada jugador.
         </p>
@@ -188,15 +188,6 @@ export default async function DatosClaudePage() {
               <p className="mt-2 text-sm text-gray-400">
                 {game.date} · {game.start_time_utc ?? "hora no disponible"}
                 {game.status === "finished" ? ` · ${game.score.away}–${game.score.home}` : ""}
-              </p>
-              <p className="mt-2 text-sm text-gray-400">
-                Spread:{" "}
-                {game.context.spread === null
-                  ? "no disponible"
-                  : `${game.context.spread_team} ${game.context.spread > 0 ? "+" : ""}${game.context.spread}`}{" "}
-                · Total: {game.context.total ?? "no disponible"} · Moneyline:{" "}
-                {game.context.moneyline.away ?? "—"} / {game.context.moneyline.home ?? "—"} ·
-                Fuente cuotas: {game.context.odds_source}
               </p>
               <p className="mt-1 text-sm text-gray-400">
                 Back-to-back — visitante: {game.context.back_to_back.away ? "sí" : "no"} · local:{" "}

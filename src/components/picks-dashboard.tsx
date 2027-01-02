@@ -12,8 +12,6 @@ type StoredPick = {
   player: string;
   market: string;
   line: number;
-  odds: number;
-  stake: number;
   result: PickResult;
   note: string;
 };
@@ -84,8 +82,6 @@ export function PicksDashboard({
   const [player, setPlayer] = useState(data.players[0]?.name ?? "");
   const [market, setMarket] = useState("PTS");
   const [line, setLine] = useState("");
-  const [odds, setOdds] = useState("");
-  const [stake, setStake] = useState("");
   const [note, setNote] = useState("");
   const [result, setResult] = useState<PickResult>("pending");
 
@@ -94,39 +90,19 @@ export function PicksDashboard({
     const won = resolved.filter((pick) => pick.result === "won").length;
     const lost = resolved.filter((pick) => pick.result === "lost").length;
     const voided = resolved.filter((pick) => pick.result === "void").length;
-    const profit = resolved.reduce((sum, pick) => {
-      if (pick.result === "won") {
-        return sum + pick.stake * (pick.odds - 1);
-      }
-      if (pick.result === "lost") {
-        return sum - pick.stake;
-      }
-      return sum;
-    }, 0);
-    const staked = resolved
-      .filter((pick) => pick.result === "won" || pick.result === "lost")
-      .reduce((sum, pick) => sum + pick.stake, 0);
     return {
       resolved: resolved.length,
       won,
       lost,
       voided,
-      profit,
-      roi: staked > 0 ? (profit / staked) * 100 : 0,
     };
   }, [picks]);
 
   function savePick() {
     const parsedLine = Number(line);
-    const parsedOdds = Number(odds);
-    const parsedStake = Number(stake);
     if (
       !player ||
-      !Number.isFinite(parsedLine) ||
-      !Number.isFinite(parsedOdds) ||
-      parsedOdds <= 1 ||
-      !Number.isFinite(parsedStake) ||
-      parsedStake <= 0
+      !Number.isFinite(parsedLine)
     ) {
       return;
     }
@@ -136,8 +112,6 @@ export function PicksDashboard({
       player,
       market,
       line: parsedLine,
-      odds: parsedOdds,
-      stake: parsedStake,
       result,
       note,
     };
@@ -145,8 +119,6 @@ export function PicksDashboard({
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     window.dispatchEvent(new Event("bet-nba-picks"));
     setLine("");
-    setOdds("");
-    setStake("");
     setNote("");
     setResult("pending");
   }
@@ -197,7 +169,7 @@ export function PicksDashboard({
               onChange={(event) => setMarket(event.target.value)}
               className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
             >
-              {["PTS", "REB", "AST", "PRA", "PA", "RA"].map((option) => (
+              {["PTS", "REB", "AST", "PR", "RA", "PRA"].map((option) => (
                 <option key={option} value={option}>
                   {option}
                 </option>
@@ -211,26 +183,6 @@ export function PicksDashboard({
               step="0.5"
               value={line}
               onChange={(event) => setLine(event.target.value)}
-              className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
-            />
-          </label>
-          <label className="text-xs text-gray-400">
-            Cuota decimal
-            <input
-              type="number"
-              step="0.01"
-              value={odds}
-              onChange={(event) => setOdds(event.target.value)}
-              className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
-            />
-          </label>
-          <label className="text-xs text-gray-400">
-            Stake
-            <input
-              type="number"
-              step="0.01"
-              value={stake}
-              onChange={(event) => setStake(event.target.value)}
               className="mt-2 w-full rounded-xl border border-white/10 bg-[#0b0f18] px-3 py-3 text-sm text-white outline-none focus:border-orange-500"
             />
           </label>
@@ -273,8 +225,7 @@ export function PicksDashboard({
           ["Picks resueltos", stats.resolved],
           ["Ganados", stats.won],
           ["Perdidos", stats.lost],
-          ["Ganancia neta", stats.profit.toFixed(2)],
-          ["ROI", `${stats.roi.toFixed(1)}%`],
+          ["Anulados", stats.voided],
         ].map(([label, value]) => (
           <div key={String(label)} className="rounded-2xl border border-white/10 bg-[#101521] p-5">
             <p className="text-xs text-gray-500">{label}</p>
@@ -291,8 +242,6 @@ export function PicksDashboard({
               <th className="p-4">JUGADOR</th>
               <th className="p-4">MERCADO</th>
               <th className="p-4">LÍNEA</th>
-              <th className="p-4">CUOTA</th>
-              <th className="p-4">STAKE</th>
               <th className="p-4">RESULTADO</th>
             </tr>
           </thead>
@@ -305,8 +254,6 @@ export function PicksDashboard({
                 <td className="p-4 font-bold">{pick.player}</td>
                 <td className="p-4">{pick.market}</td>
                 <td className="p-4">{pick.line}</td>
-                <td className="p-4">{pick.odds}</td>
-                <td className="p-4">{pick.stake}</td>
                 <td className="p-4">
                   <select
                     value={pick.result}
